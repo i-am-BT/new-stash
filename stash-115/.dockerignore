@@ -1,0 +1,8 @@
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.sqlite*
+.env*
+*settings.json
+.git/

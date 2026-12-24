@@ -1,0 +1,13 @@
+id: javdb
+name: JavDB
+metadata:
+  group_urls:
+  - javdb.com/v/
+  scene_urls:
+  - javdb.com/v/
+version: 8626626c
+date: "2026-11-22 22:38:26"
+requires: []
+source_repository: https://stashapp.github.io/CommunityScrapers/stable/index.yml
+files:
+- javdb.yml
