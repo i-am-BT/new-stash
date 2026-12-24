@@ -1,230 +1,298 @@
-# Stash-115：Stash + CloudDrive2 (115) 同源网关与可视化任务中心
+# new-stash：Stash + CloudDrive2 (115) 同源网关、在线播放与可视化任务中心
 
-零硬编码、开箱即用的 **Stash** 扩展技术栈：通过内置纯标准 Nginx 同源单网关（`stash-gateway`）将 **Stash** 媒体资料库与 **stash-115**（双阶段 115 网盘磁力离线队列、123av / MissAV / 欧美同源内联播放器、M3U8 无损转封装下载、在库绿标防重、可选 JHS 五态协同及 6 组 56 项可视化热重载系统设置）无缝整合在同一端口与同一会话之下。
+零硬编码、零 FUSE 冷启动依赖、开箱即用的 **Stash** 全功能扩展技术栈：通过内置纯标准 Nginx 同源单网关（`stash-gateway`），将 **Stash** 影视元数据资料库与 **stash-115**（双阶段 115 网盘磁力离线队列、123av / MissAV / 欧美三源同源内联播放器、M3U8 无损转封装下载、在库绿标防重、分类快捷看板与多标签交集搜索、可选 JHS 五态协同及 **6 组 56 项 1 秒热重载系统设置**）无缝融合在同一端口与同一登录会话之下。
 
 ---
 
-## 🏗️ 同源单网关架构
+## 📚 专题深度文档导航
 
-无需 OpenResty / Lua，无需硬编码任何局域网 IP 或跨域端口。浏览器只需访问单一入口（默认 `:9999`），由内置 `stash-gateway` 在同一 Origin 下统一路由 Stash 前端与扩展 API，并自动通过 Nginx `map` 为 Stash 注入 `frame-src 'self'` 以支持内嵌播放器：
+主 `README.md` 涵盖架构全景、防风控死线、快速部署、首次 4 步初始化与高频避坑速查；进阶参数字典、CLI 运维命令与多反代排障请按需查阅 `docs/` 四大专题手册：
+
+| 专题分册 | 核心内容速览 | 推荐阅读时机 |
+| :--- | :--- | :--- |
+| 🚨 **[《注意事项、115 防风控死线与安全加固全书》](docs/precautions-and-security.md)** | 完整收录 **A/B/C/D 四大维度 28 条红线**（115 零扫盘原理、常见 401/403/`127.0.0.1` 误区、MissAV 动态扩展铁律、主密钥加密与公网暴露四重防线、WAL 备份铁律） | **首次部署必读** / 迁移与公网暴露前 |
+| ⚙️ **[《6 组 56 项可视化系统设置与环境变量逐项字典》](docs/configuration-reference.md)** | 三层配置中心（`settings.json > .env > 默认值`）机制、**全部 56 项 UI 配置逐项填法字典**、宿主机编排与底层高级环境变量全表 | 调整系统设置 / 跨机对接 / 高级调优 |
+| 📖 **[《全功能操作详解、后处理协议与内置 CLI 工具手册》](docs/user-guide-and-cli.md)** | 日常 UI 增强、4 种批量转存 Dock、**MissAV 浏览器扩展图文级安装与换域名重载指南**、4 大常驻 Worker、**5 个内置 CLI 工具实战命令**、`command_hook` 与 `webhook` JSON 协议 | 日常深度使用 / 存量 STRM 对账打标 / 对接自动刮削 |
+| 🚀 **[《多场景部署拓扑、HTTPS 反代模板、备份迁移与故障排查 FAQ》](docs/deployment-and-troubleshooting.md)** | 同机 CD2 / **内置 `clouddrive2` 容器初始化** / 跨机 NAS 三大拓扑、**Nginx / Caddy / 群晖 / Lucky / Cloudflare Tunnel** 模板、停机备份迁移 SOP、**16+ 症状排障 FAQ** | 容器编排部署 / 配 HTTPS 反代 / 遇报错速查 |
+
+---
+
+## 🏗️ 同源单网关架构与设计哲学
+
+无需 OpenResty / Lua，无需硬编码任何局域网 IP 或跨域端口。浏览器只需访问单一入口（默认宿主机 `:9999`），由内置 `stash-gateway` 在同一 Origin (`'self'`) 下统一路由 Stash 前端与扩展 API：
 
 ```mermaid
 flowchart LR
-    Browser["浏览器客户端"] --> Proxy["可选外部 HTTPS 反代 (Nginx / Caddy / Tunnel)"]
-    Proxy --> Gateway["stash-gateway (Nginx 同源网关 :8080 -> 宿主机 :9999)"]
+    Browser["浏览器客户端"] --> Proxy["可选外部 HTTPS 反代 (Nginx / Caddy / Lucky / Tunnel)"]
+    Proxy --> Gateway["stash-gateway (同源网关 :8080 -> 宿主机 :9999)"]
     Browser --> Gateway
 
     Gateway -- "/ (Web UI & GraphQL + CSP frame-src 'self')" --> Stash["stash (:9999)"]
     Gateway -- "/stash-115-api/* (同源 Cookie 会话鉴权)" --> S115["stash-115 (:13313)"]
 
     S115 -- "GraphQL API / 只读 SQLite (?mode=ro)" --> Stash
-    S115 -- "gRPC 控制面 (:19798)" --> CD2["CloudDrive2 (宿主机 / 跨机 / profile 容器)"]
-    CD2 -- "离线磁力任务投递 & 顶层挂载探测" --> Cloud115["115 网盘"]
+    S115 -- "gRPC 控制面 (:19798)" --> CD2["CloudDrive2 (宿主机 / 跨机 / 内置 profile)"]
+    CD2 -- "离线磁力投递 & scan_depth=1 顶层探测" --> Cloud115["115 网盘"]
 
     S115 -. "可选 profile: flaresolverr" .-> Flare["flaresolverr (:8191)"]
-    Workers["stash-workers (可选 profile: workers)"] -- "共享 /app/state 热重载配置" --> S115
-    Workers -- "增量打标 / 演员补全 / 追新入库" --> Stash
+    Workers["stash-workers (可选 profile: workers)"] -- "共享 /app/state 热同步配置" --> S115
+    Workers -- "增量追新 / 演员补全 / 在库打标 / JHS 同步" --> Stash
 ```
 
----
-
-## ✨ 核心特性
-
-- **双阶段 115 磁力离线队列**：
-  - **第一阶段（安全解析预览）**：自动识别日本有码 / 无码 / FC2 番号（并发检索 Sukebei + U9A9，按 `info_hash` 去重并智能按分辨率、字幕、单文件度排序）及欧美 StashDB / JavDB 条目，展示候选磁链列表供人工核验或切换。
-  - **第二阶段（二次确认投递）**：点击确认后通过 CloudDrive2 gRPC 接口单次精准提交至 115 指定待整理目录。支持**单部转存**、**本页勾选批量转存**、**当前筛选全分页批量转存**以及**演员 / 厂商 / 标签 / 系列维度一键批量转存**。
-- **同源内联播放器（123av / MissAV / 欧美）**：
-  - 在无本地视频文件的纯元数据资料库模式下，影片详情页直接提供同源弹层内联播放；
-  - 日本影片支持 **123av** 多线路切换与 **MissAV** 高清直连备用源（搭配 FlareSolverr，内置客户端直连浏览器扩展下载接口可按当前请求 `Host` 动态签发匹配规则，任意 IP/域名开箱即用）；
-  - 欧美影片（含 StashDB ID）支持一键检索并内嵌播放 **PornMz / FXPornHD** 在线流。
-- **M3U8 无损转封装下载**：
-  - 遇到全网无可用磁链的冷门番号时，可在转存弹窗顶部一键切换为「抓取 M3U8 备用」模式，后台调用 `ffmpeg` 将 123av 在线 HLS 视频流无损转封装为本地 `.mp4` 文件，并在任务中心实时呈现分片下载进度。
-- **在库绿标防重与可选 JHS 五态协同**：
-  - 每次提交 115 离线转存成功后，自动为 Stash 影片打上 `已在库中` 标签（名称可自定义），列表卡片实时亮起绿色状态角标；所有批量选择与全分页转存任务均**自动跳过已有状态标记的影片**，彻底杜绝重复下载。
-  - 可选对接自建 JHS 同步记录看板，实现 `已在库中`、`已观看`、`质量差`、`收藏`、`下载失败` 五态双向联动，详情页一键标记后自动返回列表原滚动位置。
-- **6 组 56 项可视化系统设置与 1 秒热重载**：
-  - 深度集成于 Stash 顶部导航栏「**任务中心 -> 系统设置**」（并在 `Settings -> Plugins` 提供快捷跳转入口）。
-  - 全部 **56 项**设置均内置 `?` 悬浮气泡帮助卡片（详述配置用途、多场景示例、一键复制按钮、默认值获取方式及 115 防风控注意事项）。
-  - 采用三层配置中心架构：`UI settings.json (0600 权限 + 可选 Fernet 加密) > .env 环境变量 > 容器标准默认值`，基于 `st_mtime_ns` 实现 **1 秒内无感热重载**与 CloudDrive2 gRPC 通道自动重建，改配置无需重启容器。
-- **内置增强版 JavDB 刮削器**：
-  - 随附 `config/scrapers/community/javdb/javdb.yml`，内置多分支正则番号提取引擎，自动剥离文件名中的 `CD1`、`DISC2`、`PART1`、`720p`/`1080p` 等干扰词，精准归一化带数字前缀/后缀或无连字符番号（如 `DDT246 -> DDT-246`）。
+- **为什么严禁绕过 `stash-gateway` 直连内部 `stash` 容器？**
+  1. `stash-gateway` 负责将 `/stash-115-api/*` 同源转发至 `stash-115:13313`，使前后端天然共享同一 Stash 登录会话 `Cookie`，彻底消灭跨域 CORS 与额外端口暴露；
+  2. Stash 0.32 原生响应头带有严格的 `Content-Security-Policy: ... child-src 'none'`，`stash-gateway`（[`gateway/nginx.conf`](gateway/nginx.conf)）通过纯标准 Nginx `map` 自动为其动态修补注入 `; frame-src 'self'`，保障同源内联播放器在任意局域网 IP、反代域名或 Cloudflare Tunnel 下原生可用；
+  3. **播放流客户端直连**：所有在线视频流均由浏览器客户端直接拉取源站 CDN，服务器零音视频流量中转、零带宽压力。
 
 ---
 
-## 🚨 115 网盘防递归扫描风控最高警告
+## 🚨 115 网盘防风控五大生死红线（必读置顶）
 
 > [!CAUTION]
-> **最高优先级防风控铁律：绝对严禁将 `.env` 中的 `STASH_LIBRARY_DIR`（即 `stash` 容器内的 `/data` 媒体库目录）指向 CloudDrive2 的 115 FUSE 挂载目录！**
+> **最高优先级账号安全铁律：绝对严禁将 `.env` 中的 `STASH_LIBRARY_DIR`（即 `stash` 容器内的 `/data` 媒体库目录）指向 CloudDrive2 的 115 FUSE 挂载目录！**
 >
-> Stash 原生媒体扫描器（Scanner）会对 `/data` 执行全目录递归遍历，并调用 `ffprobe` / `ffmpeg` 高频读取视频头信息、生成预览切片与雪碧图。一旦将 115 FUSE 挂载路径暴露给 Stash `/data`，短时间内会产生海量并发读取请求，**极易瞬间触发 115 网盘账号风控限流甚至封禁**！
+> Stash 原生媒体扫描器（Scanner）会对 `/data` 全目录递归遍历，并并发调用 `ffprobe` / `ffmpeg` 读取视频头信息、计算指纹、截取预览切片与雪碧图。一旦将 115 FUSE 挂载目录暴露给 Stash `/data`，短时间内会产生海量云端随机读取请求，**极易瞬间触发 115 网盘账号风控限流甚至封号**！
 
-本仓库从架构底层内置了多重 **115 零风控隔离设计**：
+请严格遵守以下 **五大防风控边界**（底层代码原理解析详见 [《防风控与安全全书》第一章](docs/precautions-and-security.md#a-115-网盘与-clouddrive2-防风控死线7-条)）：
 
-1. **媒体库严格物理隔离**：`STASH_LIBRARY_DIR` 默认指向本地空目录 `./library`（纯元数据资料库 + 在线播放 + 115 投递模式）。如需将已整理好的云盘影视接入 Stash / Emby / Jellyfin，请务必先生成纯本地 `.strm` 小文件目录，仅将本地 `.strm` 目录挂载至 `/data`。
-2. **零 FUSE 依赖冷启动空桩**：仓库自带受版本控制的空目录桩 `data/cd2-empty/.gitkeep`。新机器无需挂载任何 FUSE 目录即可直接构建启动，完整使用 115 离线磁力投递、在线播放与 M3U8 下载。
-3. **`scan_depth=1` 顶层探测限制**：系统设置中的「测试 CD2 连接并探测云盘根路径」严格只对 CloudDrive2 虚拟根目录 `/` 调用一次单层 `GetSubFiles("/")` 获取云盘挂载点名称，**绝不递归列举 115 内部任何子文件夹**，且前端与日志自动对 `/115open(<UID>)` 中的账号 ID 做 `***` 脱敏。
-4. **单点 `stat` 自检与休眠式单层监控**：系统设置中的「路径可达性自检」仅执行单点 `os.stat` 校验路径存在性与读写权限，**零目录扫描**；可选的离线后处理模块在无待办任务时完全休眠不触碰 FUSE，仅在任务度过冷却缓冲期后对专用收件箱子目录执行单层 `scandir` 名称匹配。
+1. **媒体库严格物理隔离**：`STASH_LIBRARY_DIR` 默认指向本地空目录 `./library`（**推荐纯元数据资料库 + 在线播放 + 115 离线投递模式，全程零 FUSE 读取**）。如需将云盘成品库接入媒体中心，只允许挂载存放在**本地物理硬盘上的 `.strm` 文本小文件目录**。
+2. **零 FUSE 冷启动空桩与单点/单层隔离**：仓库自带空目录桩 `data/cd2-empty/.gitkeep`，不开自动后处理时完全无需在宿主机挂载 FUSE；系统设置中的「探测云盘根路径」严格锁定 `scan_depth=1`（仅查 CD2 顶层 `/` 挂载名，绝不进入 115 列目录），「路径可达性自检」仅做单点 `os.stat`（零目录遍历）。
+3. **严禁填反 `cloud_root` 与 `cd2_fuse_mount_root`**：第 1 组 `cd2.cloud_root` 是 **CD2 云端虚拟根名**（如 `/115open(<你的115账号ID>)`，推荐点探测按钮一键选定）；第 2 组 `paths.cd2_fuse_mount_root` 才是**容器本地 FUSE 路径**（如 `/cd2-mount/115`）。
+4. **离线收件箱专用化与温和冷却期**：第 2 组 `offline_drop_rel` 必须使用专门接收新离线任务的**独立待处理空收件箱**（如 `已去除垃圾文件待刮削/未处理`），严禁指向存放数万部老片的总目录；若开启自动后处理，`delay_seconds` 切勿设为 `0`（推荐保持默认 `600` 秒缓冲）。
+5. **M3U8 落盘禁指网盘 & 脚本禁全盘扫描**：`M3U8_OUTPUT_DIR`（`/downloads/m3u8`）因 `ffmpeg` 高频分片写入与 `+faststart` 回写必须指向**本地物理磁盘**；自定义后处理脚本必须通过 `{drop_path}` / `--only={folder_name}` 定点处理单目录，严禁对整个 FUSE 网盘递归 `find`。
+
+---
+
+## ✨ 全功能特性全景导览
+
+- **📥 双阶段 115 磁力离线队列与 4 种批量转存**：
+  - **阶段一（零副作用预览）**：自动识别日本有码 / 无码 / FC2 番号（并发检索 Sukebei + U9A9，按 `info_hash` 去重，智能按分辨率、文件精简度、体积、中文字幕排序；无码任务自动置顶 `+++` 高质量源）及欧美条目，支持按 `全部 / Sukebei / U9A9` 与处理状态胶囊过滤切换。
+  - **阶段二（单次精准投递）**：人工核验点击确认后，经 CloudDrive2 gRPC 执行单次精准提交（`no_retry=True`）。
+  - **4 类转存入口**：① 影片详情页单部转存；② 列表页右下角 **勾选转存 Dock**（`全选本页 / 反选本页 / 转存已勾选 (N)`，强制拦截已标记影片防重）；③ 列表页左下角 **筛选转存 Dock**（提取当前筛选快照跨全部分页收集，自动跳过已标记影片）；④ **演员 / 厂商 / 标签 / 系列** 详情页左下角整页一键批量转存。
+- **🎬 同源内联播放器（123av / MissAV / 欧美三源）**：
+  - 无本地文件时自动在详情页展示高清剧照封面与居中绿色「播放」大按钮；有本地文件时在右下角提供「在线播放 / 欧美在线」悬浮按钮。
+  - **日本双源**：主源 **123av**（免扩展免 FlareSolverr 开箱即用，支持多集/多线路切换）+ 备用高清源 **MissAV**（搭配 FlareSolverr 与动态签发的客户端直连浏览器扩展）。
+  - **欧美三源**：针对含 StashDB ID 的欧美影片，并发检索 **PornMz**（原生无广告 HLS 流）与 **FXPornHD**，主源无结果时自动降级检索 **Eporner** 备用源，内置 SQLite 分级 TTL 缓存。
+- **🎞️ M3U8 无损转封装下载**：
+  - 全网无可用磁链的冷门番号，可在转存弹窗顶部一键切换至「**抓取 M3U8 备用**」模式，后台调用 `ffmpeg -c copy -movflags +faststart` 将 123av 在线 HLS 流无损保存为本地 `.mp4` 并每秒刷新写入字节进度。
+- **🟢 在库绿标防重与可选 JHS 五态双向协同**：
+  - 转存 115 成功后自动为影片打上 `已在库中` 标签（名称可自定义），列表卡片实时亮起绿色状态角标，后续所有批量转存自动跳过；支持离线导入纯文本 `.strm` 路径清单（`library_index_build.py`）零网盘扫描批量补打绿标。
+  - 可选对接自建 JHS 看板，在详情页一键双向同步 `已在库中 / 已观看 / 质量差 / 收藏 / 下载失败` 五态标签。
+- **🧭 五大高频浏览 UI 增强（`config/custom.js`）**：
+  - **分类快捷看板**：`/scenes` 顶部动态生成 `全部 / 欧美 / 有码 / 无码 / FC2 / 收藏影片 / 收藏演员` 胶囊栏（零硬编码 Tag ID，按数据库实际标签动态显现）；
+  - **详情页「多选标签」交集搜索**：一键开启点选多个标签，按 `INCLUDES_ALL` 检索同时满足全部标签的影片；
+  - **顶部「隐私」防窥开关**：一键将列表所有缩略图与预览视频施加 `blur(22px)` 高斯模糊（多标签页实时同步）；
+  - **自动回退恢复 `scrollY` 位置**：默认列表按最新日期降序展示；从列表进入详情页完成单部转存或五态打标后，自动返回列表页并精确恢复原滚动条位置；
+  - **黑曜石极光深色主题**与 `Settings -> Plugins` 顶部系统设置直达卡片。
+- **⚙️ 6 组 56 项可视化系统设置、1 秒热重载与落盘加密**：
+  - 全部 56 项配置均内置 `?` 点击展开内嵌帮助卡片（支持边看边填、一键复制多场景示例、`Esc` 分层收起）、3 个免保存即时连通性/路径自检按钮、`st_mtime_ns` 1 秒热重载及 `STASH_115_MASTER_KEY` Fernet 密钥加密。
+- **🤖 4 大常驻后台守护进程（`stash-workers`）与增强版 JavDB 刮削器**：
+  - 独立 `workers` Profile 容器每 3 秒热同步网页开关，托管 `123av 增量追新爬虫`、`演员日文名/高清头像补全`、`STRM 在库打标器` 与 `JHS 增量同步`；随附 `config/scrapers/community/javdb/javdb.yml` 多分支正则番号清洗刮削器（自动剥离 `CD1`/`DISC2`/`1080p` 并归一化 `DDT246 -> DDT-246`）。
+
+> [!WARNING]
+> **MissAV 客户端直连浏览器扩展必读提示（`P2-1`）**：
+> - **严禁直接解压安装 GitHub 源码目录中的 `stash-115/stash-missav-direct-extension.zip`！** 该文件仅是不含发起方域名权限的静态基础模板，直接加载无法通过 Chromium MV3 `declarativeNetRequest` 域校验。
+> - **唯一正确安装方式**：使用你日常看片实际访问的那个 Stash 网址（域名或 IPv4），在播放器提示处点击「下载客户端直连扩展」或直接访问 `<当前Stash地址>/stash-115-api/av123/missav-direct-extension.zip`，获取服务端动态注入了当前 `{scheme}://{hostname}/*` 权限的专属扩展包，解压后在 Chrome / Edge / 115 浏览器 `chrome://extensions/` 开启「开发者模式 -> 加载已解压的扩展程序」。
+> - **换地址必重载**：每当更换访问 IP、更换域名或从局域网 HTTP 切换到 HTTPS 反代域名后，**必须在新地址重新下载覆盖并在浏览器扩展页点击刷新重载**（图文步骤见 [《全功能操作与 CLI 手册》第 3.3 节](docs/user-guide-and-cli.md#33-missav-客户端直连浏览器扩展安装与换域名重载完整指南)）。
 
 ---
 
 ## 🚀 3 分钟 Docker Compose 快速部署
 
-### 1. 基础环境准备
+### 1. 三种标准部署拓扑速览
 
-- Linux / macOS / NAS 宿主机，已安装 **Docker Engine 24+** 与 **Docker Compose v2**；
-- （可选）宿主机、局域网其他机器或本栈内置 `clouddrive2` Profile 中已登录 115 网盘的 **CloudDrive2**（默认 gRPC 端口 `19798`）。
+| 部署拓扑 | 适用环境 | `COMPOSE_PROFILES` 建议 | 系统设置 `CD2 gRPC 地址` 填法 |
+| :--- | :--- | :--- | :--- |
+| **拓扑 A：同机宿主机已有 CD2**（最简推荐） | 宿主机已直装或独立运行了 CloudDrive2 (`:19798`) | 留空，或 `workers`（4GB+ 内存按需加 `,flaresolverr`） | `host.docker.internal:19798` |
+| **拓扑 B：启用内置 `clouddrive2` 容器** | 全新 Linux 服务器，希望一套 Compose 同时托管 CD2 | `clouddrive2,workers` | `clouddrive2:19798` |
+| **拓扑 C：跨机 / 多 NAS 分离部署** | 小主机跑 `new-stash`，局域网另一台 NAS (`192.168.1.100`) 跑 CD2 | `workers` | `192.168.1.100:19798` |
 
 ### 2. 一键启动核心服务栈
 
-核心服务栈包含 `stash-gateway`（同源网关）、`stash`（主程序）与 `stash-115`（队列与设置后端）：
+环境要求：Linux / macOS / NAS 宿主机，已安装 **Docker Engine 24+** 与 **Docker Compose v2**。
 
 ```bash
-git clone <your-repo-url> stash-115
-cd stash-115
+git clone https://github.com/i-am-BT/new-stash.git
+cd new-stash
 
-# 复制环境变量模板并收紧文件权限
+# 复制环境变量模板并立即收紧为 0600 权限
 cp .env.example .env
 chmod 0600 .env
 
-# 按需编辑监听端口或可选参数（大部分业务配置可在启动后通过网页可视化面板填写）
-# nano .env
+# （推荐）生成随机主密钥写入 .env，为网页保存的所有 API Token / 密码启用 Fernet 落盘加密
+python3 -c "import secrets; print('STASH_115_MASTER_KEY=' + secrets.token_urlsafe(32))" >> .env
 
-# 构建并后台启动核心栈
+# （推荐）如需后台自动爬取 123av 新片入库与补全演员日文名/头像，开启 workers Profile
+sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=workers/' .env
+
+# 构建并后台启动服务栈
 docker compose up -d --build
 
-# 查看容器运行与健康检查状态（3 个核心容器均应显示 healthy）
+# 查看容器状态（核心容器均应显示 healthy）
 docker compose ps
 ```
 
-### 3. 可选 Compose Profiles 按需启用
+### 3. 可选 Compose Profiles 说明与资源注意事项
 
-本项目通过 Docker Compose `profiles` 提供 3 个可选扩展组件，可在 `.env` 中设置 `COMPOSE_PROFILES`（英文逗号分隔），或通过命令行 `--profile` 按需组合启用：
-
-| Profile 名称 | 容器服务名 | 适用场景与说明 |
+| Profile 名称 | 容器服务名 | 功能定位与启用注意事项 |
 | :--- | :--- | :--- |
-| `workers` | `stash-workers` | 启动常驻后台任务守护容器（托管 JHS 增量同步、本地 STRM 索引对账打标、123av 增量追新爬虫、演员日文名与高清头像补全 4 个子进程，每 3 秒自动热同步网页开关）。 |
-| `flaresolverr` | `flaresolverr` | 启动内置 FlareSolverr 容器，用于辅助 MissAV 备用在线播放源通过站点前端校验（启用后在系统设置填入 `http://flaresolverr:8191/v1`）。 |
-| `clouddrive2` | `clouddrive2` | 在同一 Docker 网络内直接运行 CloudDrive2 容器（需宿主机支持 `/dev/fuse`；启用后在系统设置将 CD2 地址设为 `clouddrive2:19798`）。 |
-
-启动示例（同时开启核心栈 + 常驻 Workers + FlareSolverr）：
-
-```bash
-# 方式一：写入 .env 长期生效
-sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=workers,flaresolverr/' .env
-docker compose up -d --build
-
-# 方式二：命令行临时指定 profiles
-docker compose --profile workers --profile flaresolverr up -d --build
-```
+| `workers` | `stash-workers` | **强烈推荐按需开启**：托管 123av 增量追新爬虫、演员日文名/头像补全、STRM 在库打标器与 JHS 增量同步 4 个守护进程（每 3 秒热同步网页第 6 组开关，需填好 `Stash API Key`）。 |
+| `flaresolverr` | `flaresolverr` | **仅 MissAV 备用播放源需要**（启用后在第 4 组填 `http://flaresolverr:8191/v1`）。⚠️ **内存预警**：内置无头 Chromium 峰值占用 **500MB ~ 1GB+**；1~2GB 小内存机器建议**不开启**（留空地址自动无感隐藏 MissAV，不影响 123av 播放与 115 转存）。 |
+| `clouddrive2` | `clouddrive2` | 同网运行 CloudDrive2 容器（需 `/dev/fuse`）。⚠️ **初始化必知**：默认未向宿主机暴露 `19798` 端口，首次需通过 `docker-compose.override.yml` 映射 `127.0.0.1:19798:19798` 登录扫码并创建 API Token，且需为独立共享目录配置 Linux `mount --make-rshared` —— **完整命令请严格参照 [《多拓扑部署手册》第 1.2 节](docs/deployment-and-troubleshooting.md#12-拓扑-b全容器一体化启用内置-clouddrive2-profile含-19798-端口初始化与-rshared-挂载)**。 |
 
 ---
 
-## 🔑 新机器首次启动必做 4 步初始化指引
+## 🔑 新机首次启动必做 4 步初始化 + 空库入库指引
 
-容器全部 `healthy` 后，浏览器打开 `http://<服务器IP>:9999`，按顺序完成以下 4 步即可投入使用：
+容器全部 `healthy` 后，浏览器打开 `http://<服务器IP>:9999`，按顺序完成以下 **4 步**（约 2 分钟）：
 
-1. **① 完成 Stash 初始化向导（保持默认容器路径）**
-   首次打开 Stash 会进入官方初始化向导（Setup Wizard）。请直接保持容器默认路径（媒体库 `/data`、元数据 `/metadata`、缓存 `/cache`、生成目录 `/generated`）点击完成向导——**切勿将任何 CloudDrive2 / 115 FUSE 目录添加进 Stash 媒体库**。
-2. **② 勾选启用 `Custom JavaScript` 并强刷页面**
-   点击右上角齿轮进入 `Settings -> Interface`，向下找到并勾选启用 **`Custom JavaScript`**，随后按浏览器强制刷新快捷键（`Ctrl + F5` 或 `Cmd + Shift + R`）。刷新后顶部导航栏将出现「**任务中心**」按钮。
-3. **③ 设置登录账号密码并生成 `API Key`**
+1. **① 完成 Stash 官方初始化向导（保持默认容器路径）**
+   首次进入向导页，直接保持容器默认路径（媒体库 `/data`、元数据 `/metadata`、缓存 `/cache`、生成目录 `/generated`）点击完成——**绝对禁止将任何 115 / CD2 FUSE 目录添加进 Stash 媒体库**！
+2. **② 勾选启用 `Custom JavaScript` 并强制刷新浏览器**
+   点击右上角齿轮进入 `Settings -> Interface` ➔ 向下勾选启用 **`Custom JavaScript`** ➔ 按 `Ctrl + F5`（macOS 按 `Cmd + Shift + R`）强刷页面。刷新后顶部导航栏即出现「**任务中心**」与右上角「**隐私**」开关。
+3. **③ 设置 Stash 登录账号密码并生成 `API Key`（防 `401` 与漏打绿标必做！）**
    进入 `Settings -> Security`：
-   - 设置 Stash 的登录 **Username** 与 **Password** 并保存（`stash-115` 强制校验 Stash 登录态以保护你的 115 网盘与系统设置，未启用密码认证时接口会安全拦截并返回 `401`）；
-   - 在同一页面下方 `API Key` 区域点击 **Generate** 生成密钥并复制。
-4. **④ 打开「任务中心 -> 系统设置」填入凭证并一键探测热重载**
-   点击顶部导航栏「**任务中心**」切换至「**系统设置**」标签页：
-   - 在 **第 3 组（Stash 联动与同源安全）** 粘贴刚才复制的 **Stash API Key**；
-   - 在 **第 1 组（CloudDrive2 连接设置）** 填入 **CD2 gRPC 地址**（如宿主机 `host.docker.internal:19798` 或局域网 `192.168.1.100:19798`，注意不加 `http://`）与 **CD2 API Token**；
-   - 点击第 1 组下方的「**测试 CD2 连接并探测云盘根路径**」按钮，从探测结果中一键选定你的 115 云盘根路径；
-   - （国内网络可选）在 **第 4 组** 填入出站 HTTP 代理地址（如 `http://host.docker.internal:7890`）并点击「网络与关联服务连通性自检」；
-   - 点击底部「**保存并热重载设置**」，配置将在 1 秒内立即生效，无需重启任何容器！
+   - 填写登录 **Username** 与 **Password** 并保存（未设密码时浏览器无会话 Cookie，扩展接口会安全拒绝并返回 `401`），随后登录；
+   - 在同页下方 `API Key` 栏点击 **Generate** 生成密钥并复制（供后台转存自动打绿标与常驻 Worker 使用）。
+4. **④ 打开「任务中心 -> 系统设置」填入凭证、一键探测并热重载**
+   点击顶部「**任务中心**」切换至「**系统设置**」标签页：
+   - 在 **第 3 组** 粘贴刚才复制的 **`Stash API Key`**；
+   - 在 **第 1 组** 填入 **`CD2 gRPC 地址`**（如 `host.docker.internal:19798`，**不加 `http://`**）与 **`CD2 API Token`**（纯令牌，**不加 `Bearer `**），点击「**测试 CD2 连接并探测云盘根路径**」从下拉列表一键选定你的 115 云盘；
+   - （国内网络可选）在 **第 4 组** 填入出站 HTTP 代理（如 `http://host.docker.internal:7890`，确保宿主机代理已开启 `Allow LAN`）并点击「**网络与关联服务连通性自检**」；
+   - 点击底部「**保存配置并热重载**」，1 秒内即刻生效，免重启容器！
+
+### 🆕 全新空库如何导入第一批影片元数据卡片？
+
+全新安装的 Stash 初始为空库，推荐任选以下安全路径获取影片资料（**全程零 115 网盘扫描**）：
+- **路径一（日本番号全自动追新入库，最省心）**：确保已开启 `COMPOSE_PROFILES=workers` 启动了 `stash-workers` 容器 ➔ 在网页「系统设置 -> 第 6 组」勾选 **「常驻 Worker：123av 增量爬虫」** 与 **「常驻 Worker：演员日文名/头像补全」** 点击保存。3 秒内后台即开始自动导入有码 / 无码 / FC2 最新影片卡片、高清封面、演员与分类标签（也可使用 CLI 定量试抓，见 [CLI 手册第 5.4 节](docs/user-guide-and-cli.md#54-cli-3japanese_stash_importpy123av-定量导入与爬取进度查询)）。
+- **路径二（纯本地 `.strm` 刮削 / 对账打绿标）**：若本地磁盘已有 `.strm` 小文件库，可放入 `./library` 配合内置增强版 `JavDB` 刮削器或 StashBox 刮削；或用 `library_index_build.py` + `stash_library_marker.py --apply` 离线批量点亮「已在库中」绿标（见 [CLI 手册第 5.2~5.3 节](docs/user-guide-and-cli.md#52-cli-1library_index_buildpy离线构建-strm-在库索引)）。
 
 ---
 
-## ⚙️ 6 组 56 项配置全景概览
+## ⚠️ 新手高频起步避坑速查（Top 8）
 
-系统设置面板共划分为 **6 大功能组、合计 56 项可视化配置**（每一项标题旁均提供 `?` 悬浮气泡帮助指南）：
+| 序号 | 常见症状 / 报错 | 一句话根因与立解方法 |
+| :---: | :--- | :--- |
+| **1** | 打开网页**看不到「任务中心」和「转存到 115」按钮** | 未在 `Settings -> Interface` 勾选 **`Custom JavaScript`** + `Ctrl + F5` 强刷；或绕过 `stash-gateway` 直连了内部 `stash` 容器。 |
+| **2** | 点任务中心或保存设置报 **`HTTP 401 (stash login required)`** | Stash 尚未设登录密码。去 `Settings -> Security` 设置 Username & Password 并重新登录即可。 |
+| **3** | 保存设置或创建任务报 **`HTTP 403 (origin denied)`** | 误关了第 3 组 `信任同源反代网关`；或外层自建 HTTPS 反代漏传了 `Host $http_host` 与 `X-Forwarded-Proto $scheme`。 |
+| **4** | 填了 **`127.0.0.1`** 连不上宿主机 Clash 代理或宿主机 CD2 | 容器内的 `127.0.0.1` 是 `stash-115` 自己！连宿主机服务必须填 **`host.docker.internal:<端口>`**（且宿主机 Clash 必须开启 **`Allow LAN`** 并放行防火墙），连同栈容器填服务名（`http://stash:9999/graphql`、`clouddrive2:19798`）。 |
+| **5** | 测试 CD2 报错，或填错各地址前后缀 | `CD2 gRPC 地址` **禁加 `http://`**；`CD2 API Token` **禁加 `Bearer `**；`FlareSolverr` 末尾**必带 `/v1`**；`Stash GraphQL` 末尾**必带 `/graphql`**；`出站代理` 开头**必带 `http://`**。 |
+| **6** | 转存成功但**卡片不自动亮绿标**，或**勾选了常驻 Worker 没反应** | ① 第 3 组漏填 **`Stash API Key`**；② 宿主机未启用 `COMPOSE_PROFILES=workers`（无 `stash-workers` 容器消费开关）。 |
+| **7** | **MissAV 装了扩展仍报直连失败**，或切 HTTPS 域名后失效 | 误从 GitHub 源码解压了静态模板包，或换域名后未更新！必须从**当前实际访问的 Stash 网址**打开 `/stash-115-api/av123/missav-direct-extension.zip` 重新下载覆盖并在 `chrome://extensions/` 刷新。 |
+| **8** | **改了宿主机 `.env` 重启容器后配置没变** | 网页点过保存后 **`settings.json` 优先级高于 `.env`**！修改 56 项业务参数请直接在网页「系统设置」修改保存（1 秒热生效免重启）。 |
 
-| 分组序号与名称 | 配置项数 | 核心配置项概览 | 关键特性与安全机制 |
+👉 更多 16+ 排障条目详见 [《多拓扑部署与故障排查 FAQ》第四章](docs/deployment-and-troubleshooting.md#四按症状速查16-高频问题故障排查-faq)。
+
+---
+
+## ⚙️ 6 组 56 项系统设置概览与三层配置优先级
+
+配置中心严格遵循 **`Tier 1: 网页持久化 settings.json (0600 权限) > Tier 2: 宿主机 .env 环境变量 > Tier 3: 容器安全默认值`** 覆盖法则：
+
+| 分组名称 | 项数 | 核心配置项概览 | 关键特性与安全机制 |
 | :--- | :---: | :--- | :--- |
-| **1. CloudDrive2 连接设置** | **8 项** | 模块总开关、`grpc_addr`、认证方式（`api_token` / `password` / `sqlite_legacy`）、Token/账号密码、`cloud_root` | 支持 `scan_depth=1` 一键安全探测云盘顶层挂载点，修改保存后自动重建 gRPC 通道。 |
-| **2. 目录与三域路径映射** | **9 项** | `cd2_fuse_mount_root`、`offline_drop_rel`（单一事实源）、4 个刮削流水线相对子目录、M3U8 落盘目录与显示标签、媒体前缀映射表 | 实时推导预览云端投递目标（账号 ID 自动 `***` 脱敏）与本地路径；提供纯单点 `stat` 零扫描可达性自检。 |
-| **3. Stash 联动与同源安全** | **5 项** | `graphql_url`、`api_key`、`sqlite_ro_path`（`?mode=ro` 只读高速检索）、`trust_same_origin_proxy`、额外 Origin 白名单 | 开启信任同源反代网关后，任意局域网 IP、端口、HTTPS 域名反代或内网穿透均免配白名单即插即用。 |
-| **4. 网络代理与磁链解析源** | **13 项** | 统一出站 `proxy_url`、`flaresolverr_url`、欧美/MissAV/M3U8 开关与超时、Sukebei/U9A9 源开关与域名、`firecrawl_api_key`、磁链解析 Worker 与后台预取批次 | 内置一键网络连通性自检（实测 Stash GraphQL、代理端口、FlareSolverr 与 JHS 延迟）。 |
-| **5. 自动后处理与在库打标** | **10 项** | 后处理总开关、驱动类型（`none` / `command_hook` / `webhook`）、冷却缓冲与轮询秒数、去广告/规范化/刮削 3 条命令模板、Webhook URL、自动在库打标开关与标签名 | 3 条容器 Shell 命令模板默认灰显只读锁定（`STASH_115_ALLOW_UI_CMD_EDIT=false`），防止 Web 端任意命令注入。 |
-| **6. JHS 协同与常驻 Worker** | **11 项** | JHS 开关、主备 URL、SNI `tls_hostname`、账号密码、4 个 `stash-workers` 常驻守护进程开关、`shadow_readonly` 影子只读演练锁 | 开启「影子只读保护模式」可一键冻结所有 115 投递、下载、打标与后台 Worker 写操作，安全演练零副作用。 |
+| **1. CloudDrive2 连接设置** | **8 项** | 模块开关、`grpc_addr`、认证方式（`api_token` / `password` / `sqlite_legacy`）、Token/账号密码、`cloud_root` | `scan_depth=1` 零风控一键探测顶层挂载点，保存后自动热重建 gRPC 通道。 |
+| **2. 目录与三域路径映射** | **9 项** | `cd2_fuse_mount_root`、`offline_drop_rel`（单一事实源）、4 个刮削相对子目录、M3U8 落盘目录与前端文案、媒体路径映射 | 实时推导预览云端目标（UID 自动 `***` 脱敏）与本地路径；提供纯单点 `stat` 零扫描自检。 |
+| **3. Stash 联动与同源安全** | **5 项** | `graphql_url`、`api_key`、`sqlite_ro_path`（`?mode=ro` 只读高速检索）、`trust_same_origin_proxy`、额外 Origin 白名单 | 开启信任同源反代网关后，任意 IP、端口、HTTPS 域名反代或 Cloudflare Tunnel 均免维护白名单。 |
+| **4. 网络代理与磁链解析源** | **13 项** | 统一出站 `proxy_url`、`flaresolverr_url`、欧美/MissAV/M3U8 开关与超时、Sukebei/U9A9 开关与站点地址、`firecrawl_api_key`、磁链解析 Worker 与预取开关/批次 | 内置一键网络与关联服务连通性自检；支持随时 1 秒热暂停/断点恢复磁链解析与预取。 |
+| **5. 自动后处理与在库打标** | **10 项** | 后处理开关、驱动（`none` / `command_hook` / `webhook`）、冷却与轮询秒数、去广告/规范化/刮削 3 条命令模板、Webhook URL、自动打在库绿标开关与标签名 | 3 条容器命令模板默认前后端双重只读锁定（`STASH_115_ALLOW_UI_CMD_EDIT=false`），严防 Web 端 RCE。 |
+| **6. JHS 协同与常驻 Worker** | **11 项** | JHS 开关、主备 URL、TLS SNI 主机名、账号密码、4 个 `stash-workers` 守护进程开关、`shadow_readonly` 影子只读演练锁 | 开启 `shadow_readonly`（或宿主机硬锁 `STASH_115_SHADOW_MODE=true`）一键冻结全部外部写副作用。 |
 
-> [!TIP]
-> **密钥落盘加密保护**：在宿主机 `.env` 中配置 `STASH_115_MASTER_KEY`（任意高强度口令或标准 44 位 Fernet Key）后，所有通过网页保存的敏感凭证（CD2 API Token、Stash API Key、JHS 密码、Firecrawl Key）均会以 `enc:v1:` Fernet 密文形式写入 `0600` 权限的 `settings.json`，前端仅回显 `******` 掩码状态。
+👉 全部 **56 项 UI 配置 + 30+ 底层环境变量** 的逐项默认值与填法字典见 [《配置与环境变量字典》](docs/configuration-reference.md)。
 
 ---
 
-## 🌐 外部 HTTPS 反向代理说明
+## 🌐 外部 HTTPS 反向代理与 💾 备份升级速查
 
-如果需要在公网域名、群晖反向代理、Caddy、Lucky 或 Cloudflare Tunnel 后方通过 HTTPS 访问本服务：
+### 1. 外部 HTTPS 反代（Nginx 快速参考）
 
-1. 建议在 `.env` 中将监听地址收紧至本机回环以提升安全性：
-   ```dotenv
-   STASH_BIND_IP=127.0.0.1
-   STASH_HTTP_PORT=9999
-   ```
-2. 外层反向代理只需将流量转发至 `http://127.0.0.1:9999`（即内置 `stash-gateway`），并确保原样传递 `Host`、`X-Forwarded-Proto` 与 WebSocket 升级头。外层 Nginx 配置参考：
+公网暴露时，强烈建议先在 `.env` 设置 **`STASH_BIND_IP=127.0.0.1`** 并执行 `docker compose up -d` 收紧回环绑定，再由外层 HTTPS 反代转发至 `http://127.0.0.1:9999`（**务必透传 `Host $http_host`、`X-Forwarded-Host $http_host`、`X-Forwarded-Proto $scheme` 与 WebSocket 升级头**）：
 
 ```nginx
-server {
-    listen 443 ssl http2;
-    server_name stash.example.com;
-
-    # ssl_certificate /path/to/fullchain.pem;
-    # ssl_certificate_key /path/to/privkey.pem;
-
-    client_max_body_size 0;
-
-    location / {
-        proxy_pass http://127.0.0.1:9999;
-        proxy_http_version 1.1;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Host $http_host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_buffering off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }
+location / {
+    proxy_pass http://127.0.0.1:9999;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
 }
 ```
+👉 **Caddy v2、群晖 DSM 7、Lucky 与 Cloudflare Tunnel Zero Trust** 完整配置见 [《多拓扑部署与反代手册》第二章](docs/deployment-and-troubleshooting.md#二主流外部-https-反向代理完整配置模板)。
+
+### 2. SQLite WAL 安全停机备份与平滑升级
+
+- **无损备份铁律**：所有核心数据库均运行在 SQLite WAL 模式，**备份前务必先 `docker compose stop` 停机数秒**，并将 **`.env`（含 `STASH_115_MASTER_KEY`）**、`config/`、`metadata/`、`data/stash-115/`、`data/ext-db/` 一并归档（严禁运行中单拷 `.sqlite3` 主文件漏掉 `-wal`）：
+  ```bash
+  docker compose stop
+  umask 077 && tar -czf "../new-stash-backup-$(date +%F).tar.gz" .env config metadata data/stash-115 data/ext-db library
+  docker compose start
+  ```
+- **平滑版本升级**：确认任务中心无正在提交中的 `apply` 任务后执行：
+  ```bash
+  git pull --ff-only && docker compose up -d --build
+  ```
+  升级后浏览器按 `Ctrl + F5` 刷新即可加载最新前端界面。
 
 ---
 
-## 📂 仓库目录结构
+## 📂 完整仓库目录结构
 
 ```text
-.
-├── .env.example                           # 零机密环境变量模板
-├── .gitignore                             # 运行时状态与敏感文件忽略规则
+new-stash/
+├── .env.example                           # 零机密环境变量模板（含三层优先级与安全锁注释）
+├── .gitignore                             # 运行时状态、数据库与敏感文件忽略规则
 ├── LICENSE                                # MIT 开源许可证
-├── README.md                              # 项目架构与部署文档
-├── docker-compose.yml                     # 统一编排文件（含可选 workers / flaresolverr / clouddrive2 profiles）
+├── README.md                              # 主全景实战手册（本文）
+├── docker-compose.yml                     # 统一容器编排（含可选 workers / flaresolverr / clouddrive2 profiles）
+├── docs/                                  # 四大深度专题手册
+│   ├── precautions-and-security.md        # 分册 1：28 条防风控死线、初始化避坑与安全加固全书
+│   ├── configuration-reference.md         # 分册 2：6 组 56 项系统设置与底层环境变量逐项字典
+│   ├── user-guide-and-cli.md              # 分册 3：全功能操作、MissAV 动态扩展、5 大 CLI 与后处理协议
+│   └── deployment-and-troubleshooting.md  # 分册 4：3 大部署拓扑、HTTPS 反代模板、备份迁移与排障 FAQ
 ├── data/
-│   └── cd2-empty/.gitkeep                 # 零 FUSE 依赖冷启动安全空桩
+│   └── cd2-empty/.gitkeep                 # 零 FUSE 依赖冷启动安全空桩目录
 ├── gateway/
-│   └── nginx.conf                         # 纯标准 Nginx 同源反代与 CSP 修补网关配置
+│   └── nginx.conf                         # 纯标准 Nginx 同源单网关路由与 CSP frame-src 修补配置
 ├── config/
-│   ├── custom.js                          # Stash 前端增强脚本（任务中心、56 项系统设置与悬浮帮助、内联播放、批量转存）
-│   ├── plugins/stash-115/stash-115.yml    # Stash 插件清单
-│   └── scrapers/community/javdb/          # 增强版 JavDB 番号清洗刮削器
+│   ├── custom.js                          # Stash 前端全量增强脚本（极光主题、看板、批量 Dock、播放器、56 项设置与 ? 帮助）
+│   ├── plugins/stash-115/stash-115.yml    # Stash 插件声明清单
+│   └── scrapers/community/javdb/javdb.yml # 增强版多分支番号清洗 JavDB 刮削器
 └── stash-115/
     ├── Dockerfile                         # Python 3.12 + ffmpeg 运行时镜像构建文件
     ├── requirements.txt                   # Python 依赖清单
-    ├── stash115_config.py                 # 三层热重载配置中心与 Fernet 密钥保护
-    ├── stash_115_service.py               # 核心队列 API、内联播放与系统设置后端服务
-    ├── worker_supervisor.py               # 常驻后台 Worker 热同步守护进程管理器
-    ├── stash-missav-direct-extension.zip  # 通用纯净版 MissAV 客户端直连 Chromium 扩展包
-    ├── cd2_client/                        # CloudDrive2 gRPC 客户端与磁链优选模块
-    └── common/                            # Stash 只读 SQLite/GraphQL 客户端与欧美磁链解析器
+    ├── stash115_config.py                 # 三层 1 秒热重载配置中心与 Fernet 落盘加密引擎
+    ├── stash_115_service.py               # 核心双阶段队列 API、同源播放器、动态扩展签发与后处理服务
+    ├── worker_supervisor.py               # stash-workers 容器常驻子进程 3 秒热同步守护管理器
+    ├── library_index_build.py             # [CLI] 从纯文本 .strm 路径列表离线构建在库索引（零网盘扫描）
+    ├── stash_library_marker.py            # [CLI/Worker] STRM 索引对账 dry-run 预演与批量补打在库绿标
+    ├── japanese_stash_import.py           # [CLI] 123av 番号元数据定量导入与分页检查点状态查询
+    ├── japanese_full_crawl.py             # [Worker/CLI] 123av 最新页定时追新与全分类断点回溯调度器
+    ├── japanese_performer_enrich.py       # [CLI/Worker] 123av 演员原版日文名/高清头像补全与同源重复演员合并
+    ├── japanese_scene_titles.py           # [CLI] 日本影片标题追加 [番号] 规范化预览与带备份写回工具
+    ├── jav123av_metadata.py               # 123av 影片与演员元数据抓取解析客户端
+    ├── av123_playback.py                  # 123av 在线播放多线路提取模块
+    ├── missav_playback.py                 # MissAV 在线播放清单解析模块（配合 FlareSolverr）
+    ├── western_playback.py                # 欧美 PornMz / FXPornHD / Eporner 三源在线播放检索模块
+    ├── m3u8_stream.py                     # 123av HLS 流 ffmpeg 无损转封装 MP4 下载器
+    ├── magnet_index.py                    # SQLite 本地番号磁链持久化缓存与断点预取索引库
+    ├── sukebei_magnet_resolver.py         # Sukebei (nyaa) RSS/HTML 磁链检索器
+    ├── u9a9_magnet_resolver.py            # U9A9 磁链检索器
+    ├── uncensored_identity.py             # 无码厂商别名与特殊番号身份归一化算法
+    ├── jhs_bridge.py                      # 可选 JHS 五态看板双向 API 桥接客户端
+    ├── jhs_sync.py                        # [Worker/CLI] JHS 远端状态镜像与 Stash 增量同步器
+    ├── hls.min.js                         # 内联播放器本地托管的 HLS.js 播放库
+    ├── stash-missav-direct-extension.zip  # ⚠️ 服务端动态注入基础模板（切勿直接解压安装！请从运行中 Stash 动态接口下载）
+    ├── cd2_client/                        # CloudDrive2 gRPC 客户端、Token 自动续期与磁链评分排序模块
+    └── common/                            # Stash 只读 SQLite / GraphQL 客户端与欧美 StashDB/JavDB 磁链解析器
 ```
 
 ---
