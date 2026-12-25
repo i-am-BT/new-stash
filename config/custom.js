@@ -1,16 +1,17 @@
 (() => {
   // Keep API requests on the Stash origin so the Stash login cookie is sent
-  // whether the UI is opened by LAN IP, port, or the internal DNS name.
+  // whether the UI is opened by LAN IP, port, or an external reverse proxy.
   const apiBase = '/stash-115-api';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
   const sceneButtonId = 'javdb-115-transfer-link';
+  const sceneActionBarId = 'stash-115-scene-actionbar';
+  const commandDockId = 'stash-115-command-dock';
+  const legacyFilterBatchDockId = 'stash-115-batch-dock';
+  const legacySelectedBatchDockId = 'stash-115-selected-batch-dock';
   const batchButtonId = 'stash-115-batch-button';
-  const filterBatchDockId = 'stash-115-batch-dock';
-  const filterBatchDockSummaryId = 'stash-115-batch-dock-summary';
-  const selectedBatchDockId = 'stash-115-selected-batch-dock';
-  const selectedBatchDockSummaryId = 'stash-115-selected-batch-dock-summary';
-  const sceneCardWidthProperty = '--stash-115-scene-card-width';
-  const batchScopeNoteId = 'stash-115-batch-scope-note';
   const selectedBatchButtonId = 'stash-115-selected-batch-button';
+  const clearSelectionButtonId = 'stash-115-clear-selection-button';
   const pageSelectionToolbarId = 'stash-115-page-selection-toolbar';
   const selectPageButtonId = 'stash-115-select-page-button';
   const invertPageButtonId = 'stash-115-invert-page-button';
@@ -28,16 +29,35 @@
   const privacyModeHiddenClass = 'stash-privacy-mode-hidden';
   const jhsGlobalStatusErrorId = 'stash-jhs-global-status-error';
   const libraryBadgeClass = 'stash-library-cover-badge';
+
   const pluginSettingsShortcutId = 'stash-115-plugin-settings-shortcut';
-  let libraryBadgeTagName = '已在库中';
-  let m3u8DisplayLabel = 'M3U8 下载目录';
+
   const libraryBadgeCacheKey = 'stash115.libraryScenes.v1';
   const jhsMarkerCacheKey = 'stash115.jhsMarkers.v3';
   const sceneListReturnStorageKey = 'stash115.sceneListReturn.v1';
   const privacyModeStorageKey = 'stash115.privacyMode.v1';
+  const themeStorageKey = 'stash115.theme.v1';
+  const commandDockMinStorageKey = 'stash115.commandDockMin.v1';
   const libraryBadgeCacheTtl = 30 * 1000;
+
+  const VALID_THEMES = ['linear', 'infuse', 'emerald'];
+  const SETTINGS_GROUPS = [
+    { key: 'cd2', label: 'CloudDrive2 连接', shortLabel: 'CD2 连接', icon: 'cloud', desc: 'gRPC 通道、认证令牌与顶层云盘挂载点探测' },
+    { key: 'paths', label: '目录与路径映射', shortLabel: '目录映射', icon: 'folder', desc: '离线投递收件箱、M3U8 落盘目录与双域实时路径推导' },
+    { key: 'stash', label: 'Stash 联动与安全', shortLabel: 'Stash 安全', icon: 'shield', desc: 'GraphQL 接口、API Key、只读 SQLite 加速与同源反代保护' },
+    { key: 'network', label: '网络与解析源', shortLabel: '网络解析', icon: 'globe', desc: '出站代理、FlareSolverr、三源在线播放与磁链解析预取' },
+    { key: 'postprocess', label: '后处理与打标', shortLabel: '后处理打标', icon: 'sparkles', desc: '在库绿标自动防重与离线完成后的命令钩子 / Webhook 流水线' },
+    { key: 'jhs', label: 'JHS 与常驻任务', shortLabel: 'JHS 与任务', icon: 'layers', desc: 'JHS 五态看板双向协同、4 大常驻守护进程与影子只读演练锁' },
+  ];
+
+  let libraryBadgeTagName = '已在库中';
+  let m3u8DisplayLabel = 'M3U8 下载目录';
   let jhsStatusLabels = {
-    hasDown: '已在库中', hasWatch: '已观看', filter: '质量差', favorite: '收藏', hasFail: '下载失败',
+    hasDown: '已在库中',
+    hasWatch: '已观看',
+    filter: '质量差',
+    favorite: '收藏',
+    hasFail: '下载失败',
   };
   let uiFeatures = {
     cd2_enabled: true,
@@ -63,6 +83,721 @@
   let uiBootstrapCooldownUntil = 0;
   let lastSawLoginRoute = false;
 
+  let taskCenterActiveTab = 'tasks';
+  let activeSettingsGroup = 'cd2';
+  let settingsSearchQuery = '';
+  let settingsTabBeforeSearch = '';
+  let taskMonitorStatusFilter = 'all';
+  let taskMonitorStreamFilter = 'batches';
+  let settingsState = null;
+  let settingsLoading = false;
+  let settingsBaselineMap = null;
+  let settingsSaveFeedbackText = '';
+  let pollTimer = null;
+  let taskCenterTimer = null;
+  let taskCenterPending = false;
+  let taskCenterOpen = false;
+  let taskCenterStarted = false;
+  let taskCenterPayload = null;
+  let activeJobId = '';
+  let av123RequestSerial = 0;
+  let av123EscapeHandler = null;
+  let av123LastPlaybackMeta = null;
+  let librarySceneIds = null;
+  let librarySceneIdsFetchedAt = 0;
+  let libraryBadgeRefreshTimer = null;
+  let libraryBadgeSuccessSignature = '';
+  let stopSceneListReturnRestore = null;
+  const optimisticLibrarySceneIds = new Set();
+  let jhsStatusByScene = null;
+
+  const jhsCheckedSceneIds = new Set();
+  let jhsMarkersFetchedAt = 0;
+  let jhsMarkersPending = null;
+  let jhsMarkersPendingIds = new Set();
+  let jhsMarkersForceRefresh = true;
+  let jhsSceneRequestedFor = '';
+  let jhsSceneRequestPending = null;
+  let tagSelectionMode = false;
+  let tagSelectionSceneId = '';
+  const selectedTags = new Map();
+
+  let privacyMode = false;
+  let currentTheme = 'linear';
+  let commandDockMinimized = false;
+  let lastKnownSelectedCount = 0;
+
+  try { privacyMode = window.localStorage.getItem(privacyModeStorageKey) === '1'; } catch (_) {}
+  try {
+    const storedTheme = window.localStorage.getItem(themeStorageKey);
+    if (VALID_THEMES.includes(storedTheme)) currentTheme = storedTheme;
+  } catch (_) {}
+  try { commandDockMinimized = window.localStorage.getItem(commandDockMinStorageKey) === '1'; } catch (_) {}
+
+  document.documentElement.classList.toggle('stash-privacy-mode', privacyMode);
+  document.documentElement.setAttribute('data-s115-theme', currentTheme);
+
+  function taskCenterElement(tag, className = '', text = '') {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== '' && text !== null && text !== undefined) element.textContent = String(text);
+    return element;
+  }
+
+  function markOwnUi(element) {
+    if (element) element.dataset.s115Ui = '1';
+    return element;
+  }
+
+  const ICON_PATHS = {
+    tasks: ['M4 5.5A1.5 1.5 0 0 1 5.5 4h3A1.5 1.5 0 0 1 10 5.5v3A1.5 1.5 0 0 1 8.5 10h-3A1.5 1.5 0 0 1 4 8.5v-3Z', 'M12 5.5A1.5 1.5 0 0 1 13.5 4h5A1.5 1.5 0 0 1 20 5.5v3A1.5 1.5 0 0 1 18.5 10h-5A1.5 1.5 0 0 1 12 8.5v-3Z', 'M4 15.5A1.5 1.5 0 0 1 5.5 14h5A1.5 1.5 0 0 1 12 15.5v3A1.5 1.5 0 0 1 10.5 20h-5A1.5 1.5 0 0 1 4 18.5v-3Z', 'M14 15.5a1.5 1.5 0 0 1 1.5-1.5h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3a1.5 1.5 0 0 1-1.5-1.5v-3Z'],
+    gear: ['M12 8.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5Z', 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z'],
+    cloud: ['M17.5 19H7a4.5 4.5 0 0 1-.42-8.98A6.002 6.002 0 0 1 18.3 8.4 4.002 4.002 0 0 1 17.5 19Z'],
+    folder: ['M3 7.5A2.5 2.5 0 0 1 5.5 5h3.38c.66 0 1.3.26 1.77.73l1.12 1.12c.28.28.66.44 1.06.44H18.5A2.5 2.5 0 0 1 21 9.79v7.71A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5v-10Z'],
+    shield: ['M12 3l7 3.2v5.3c0 4.52-2.98 8.67-7 9.9-4.02-1.23-7-5.38-7-9.9V6.2L12 3Z'],
+    globe: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M3.6 9h16.8', 'M3.6 15h16.8', 'M12 3a13.5 13.5 0 0 1 0 18', 'M12 3a13.5 13.5 0 0 0 0 18'],
+    sparkles: ['M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z', 'M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z'],
+    layers: ['M12 4L3.5 8.5 12 13l8.5-4.5L12 4Z', 'M3.5 12.5L12 17l8.5-4.5', 'M3.5 16.5L12 21l8.5-4.5'],
+    search: ['M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z', 'M20 20l-3.8-3.8'],
+    close: ['M6 6l12 12', 'M18 6L6 18'],
+    refresh: ['M20 11a8 8 0 1 0 2.1 5.4', 'M20 4v7h-7'],
+    bolt: ['M13 2L4.5 13.5H12L11 22l8.5-11.5H12L13 2Z'],
+    play: ['M8 5.5v13l11-6.5-11-6.5Z'],
+    tag: ['M9.5 4L7.5 20', 'M16.5 4l-2 16', 'M4.5 9.5h15', 'M4 14.5h15'],
+    chevronDown: ['M6 9l6 6 6-6'],
+    chevronUp: ['M6 15l6-6 6 6'],
+    chevronRight: ['M9 6l6 6-6 6'],
+    external: ['M14 4h6v6', 'M20 4l-9.5 9.5', 'M18 13.5V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V7.5A1.5 1.5 0 0 1 5 6h5.5'],
+    lock: ['M7.5 11V7.5a4.5 4.5 0 0 1 9 0V11', 'M6 11h12a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 18 21H6a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 6 11Z'],
+    palette: ['M12 3a9 9 0 0 0 0 18 1.8 1.8 0 0 0 1.8-1.8c0-.46-.18-.88-.47-1.2a1.78 1.78 0 0 1 1.33-2.98H16a5 5 0 0 0 5-5c0-3.87-4.03-7.02-9-7.02Z'],
+  };
+
+  function createSvgIcon(name, size = 15, className = '') {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    if (className) svg.setAttribute('class', className);
+    const filled = name === 'play';
+    (ICON_PATHS[name] || ICON_PATHS.tasks).forEach(d => {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', d);
+      if (filled) {
+        path.setAttribute('fill', 'currentColor');
+      } else {
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.85');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+      }
+      svg.appendChild(path);
+    });
+    return svg;
+  }
+
+  const themeStyle = document.createElement('style');
+  markOwnUi(themeStyle);
+  themeStyle.dataset.stash115Theme = currentTheme;
+  themeStyle.textContent = `
+    :root,
+    :root[data-s115-theme="linear"] {
+      --s115-font-sans: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
+      --s115-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --s115-bg: #090b10;
+      --s115-bg-soft: #0d1117;
+      --s115-body-bg:
+        radial-gradient(960px 480px at 15% -10%, rgba(94, 106, 210, 0.14), transparent 62%),
+        radial-gradient(780px 420px at 88% -6%, rgba(56, 139, 253, 0.09), transparent 58%),
+        linear-gradient(180deg, #0d1017 0%, #090b10 55%, #07090d 100%);
+      --s115-surface: rgba(17, 20, 29, 0.88);
+      --s115-surface-solid: #11141d;
+      --s115-surface-raised: #171b26;
+      --s115-surface-sidebar: rgba(12, 14, 21, 0.94);
+      --s115-surface-card: linear-gradient(180deg, #151924 0%, #0f121a 100%);
+      --s115-surface-input: rgba(9, 11, 17, 0.86);
+      --s115-backdrop: blur(20px) saturate(145%);
+      --s115-border: rgba(255, 255, 255, 0.085);
+      --s115-border-strong: rgba(118, 132, 235, 0.38);
+      --s115-specular: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+      --s115-text: #f3f5f9;
+      --s115-text-secondary: #c5cddb;
+      --s115-muted: #8b95a7;
+      --s115-accent: #5e6ad2;
+      --s115-accent-bright: #818cf8;
+      --s115-accent-soft: rgba(94, 106, 210, 0.18);
+      --s115-accent-grad: linear-gradient(180deg, #6975e0 0%, #4e5ac0 100%);
+      --s115-accent-grad-hover: linear-gradient(180deg, #7884ec 0%, #5865cf 100%);
+      --s115-accent-border: rgba(135, 148, 250, 0.55);
+      --s115-accent-glow: 0 8px 24px rgba(94, 106, 210, 0.34);
+      --s115-accent-fg: #ffffff;
+      --s115-link: #93a4ff;
+      --s115-link-hover: #c3cdff;
+      --s115-success: #34d399;
+      --s115-warning: #f59e0b;
+      --s115-danger: #f87171;
+      --s115-radius-card: 12px;
+      --s115-radius-shell: 16px;
+      --s115-radius-ctrl: 8px;
+      --s115-radius-pill: 999px;
+      --s115-shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 12px 28px rgba(0, 0, 0, 0.34);
+      --s115-shadow-card-hover: 0 0 0 1px rgba(129, 140, 248, 0.48), 0 18px 40px rgba(0, 0, 0, 0.48);
+      --s115-shadow-shell: 0 28px 80px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      --s115-shadow-dock: 0 18px 46px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+
+    :root[data-s115-theme="infuse"] {
+      --s115-bg: #08080a;
+      --s115-bg-soft: #121318;
+      --s115-body-bg:
+        radial-gradient(960px 500px at 22% -10%, rgba(245, 166, 35, 0.11), transparent 64%),
+        radial-gradient(840px 460px at 85% 0%, rgba(255, 255, 255, 0.045), transparent 60%),
+        linear-gradient(180deg, #111216 0%, #09090c 56%, #060608 100%);
+      --s115-surface: rgba(24, 24, 30, 0.76);
+      --s115-surface-solid: #16171d;
+      --s115-surface-raised: #1e2028;
+      --s115-surface-sidebar: rgba(16, 16, 21, 0.84);
+      --s115-surface-card: linear-gradient(180deg, #1a1b22 0%, #111217 100%);
+      --s115-surface-input: rgba(10, 10, 14, 0.78);
+      --s115-backdrop: blur(32px) saturate(180%);
+      --s115-border: rgba(255, 255, 255, 0.10);
+      --s115-border-strong: rgba(245, 166, 35, 0.44);
+      --s115-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      --s115-text: #f8fafc;
+      --s115-text-secondary: #d4d8e2;
+      --s115-muted: #989eae;
+      --s115-accent: #e59518;
+      --s115-accent-bright: #fbbf24;
+      --s115-accent-soft: rgba(245, 166, 35, 0.18);
+      --s115-accent-grad: linear-gradient(180deg, #f0a224 0%, #c97a0b 100%);
+      --s115-accent-grad-hover: linear-gradient(180deg, #f8b038 0%, #da8812 100%);
+      --s115-accent-border: rgba(252, 196, 85, 0.58);
+      --s115-accent-glow: 0 10px 28px rgba(235, 148, 18, 0.34);
+      --s115-accent-fg: #ffffff;
+      --s115-link: #fbbf24;
+      --s115-link-hover: #fde68a;
+      --s115-radius-card: 16px;
+      --s115-radius-shell: 22px;
+      --s115-radius-ctrl: 11px;
+      --s115-radius-pill: 999px;
+      --s115-shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 16px 36px rgba(0, 0, 0, 0.45);
+      --s115-shadow-card-hover: 0 0 0 1px rgba(251, 191, 36, 0.52), 0 24px 48px rgba(0, 0, 0, 0.58);
+      --s115-shadow-shell: 0 32px 92px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      --s115-shadow-dock: 0 22px 54px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+    }
+
+    :root[data-s115-theme="emerald"] {
+      --s115-bg: #071018;
+      --s115-bg-soft: #0c1824;
+      --s115-body-bg:
+        radial-gradient(980px 520px at 10% -8%, rgba(56, 189, 248, 0.14), transparent 62%),
+        radial-gradient(880px 480px at 92% -4%, rgba(45, 212, 191, 0.13), transparent 58%),
+        linear-gradient(180deg, #0b1723 0%, #071018 54%, #050c12 100%);
+      --s115-surface: rgba(13, 25, 38, 0.85);
+      --s115-surface-solid: #0e1b29;
+      --s115-surface-raised: #142536;
+      --s115-surface-sidebar: rgba(9, 18, 28, 0.92);
+      --s115-surface-card: linear-gradient(180deg, #132334 0%, #0c1723 100%);
+      --s115-surface-input: rgba(7, 14, 22, 0.84);
+      --s115-backdrop: blur(24px) saturate(160%);
+      --s115-border: rgba(148, 197, 232, 0.14);
+      --s115-border-strong: rgba(45, 212, 191, 0.42);
+      --s115-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+      --s115-text: #f0f7fb;
+      --s115-text-secondary: #c2d6e6;
+      --s115-muted: #86a0b5;
+      --s115-accent: #0d9488;
+      --s115-accent-bright: #2dd4bf;
+      --s115-accent-soft: rgba(45, 212, 191, 0.17);
+      --s115-accent-grad: linear-gradient(135deg, #0284c7 0%, #0d9488 100%);
+      --s115-accent-grad-hover: linear-gradient(135deg, #0ea5e9 0%, #14b8a6 100%);
+      --s115-accent-border: rgba(94, 234, 212, 0.52);
+      --s115-accent-glow: 0 10px 26px rgba(20, 184, 166, 0.32);
+      --s115-accent-fg: #ffffff;
+      --s115-link: #5eead4;
+      --s115-link-hover: #99f6e4;
+      --s115-radius-card: 14px;
+      --s115-radius-shell: 18px;
+      --s115-radius-ctrl: 10px;
+      --s115-radius-pill: 999px;
+      --s115-shadow-card: 0 0 0 1px rgba(148, 197, 232, 0.13), 0 14px 32px rgba(0, 0, 0, 0.38);
+      --s115-shadow-card-hover: 0 0 0 1px rgba(45, 212, 191, 0.5), 0 20px 44px rgba(0, 0, 0, 0.52);
+      --s115-shadow-shell: 0 30px 84px rgba(0, 0, 0, 0.74), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --s115-shadow-dock: 0 20px 50px rgba(0, 0, 0, 0.64), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+
+    html { color-scheme: dark; background: var(--s115-bg); }
+    body {
+      font-family: var(--s115-font-sans);
+      background: var(--s115-body-bg);
+      background-attachment: fixed;
+      color: var(--s115-text);
+      letter-spacing: 0.004em;
+    }
+    ::selection { background: var(--s115-accent-soft); color: #fff; }
+    * { scrollbar-width: thin; scrollbar-color: rgba(140, 155, 178, 0.28) transparent; }
+    ::-webkit-scrollbar { width: 9px; height: 9px; }
+    ::-webkit-scrollbar-thumb { background: rgba(140, 155, 178, 0.26); border: 2px solid transparent; border-radius: 999px; background-clip: padding-box; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(165, 182, 208, 0.42); border: 2px solid transparent; background-clip: padding-box; }
+    :where(a, button, input, select, textarea, [tabindex]):focus-visible { outline: 2px solid var(--s115-accent-bright); outline-offset: 2px; }
+    a { color: var(--s115-link); }
+    a:hover { color: var(--s115-link-hover); }
+
+    /* Native Stash Chrome Clean Integration (Zero Poster Overlay Pollution) */
+    .top-nav.navbar { background: var(--s115-surface) !important; border-bottom: 1px solid var(--s115-border); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32); backdrop-filter: var(--s115-backdrop); -webkit-backdrop-filter: var(--s115-backdrop); }
+    .top-nav .navbar-collapse.bg-dark { background: transparent !important; }
+    .top-nav .navbar-brand .brand-link { display: inline-flex !important; align-items: center; gap: 7px; min-height: 36px; padding: 0 13px !important; border: 1px solid var(--s115-border-strong) !important; border-radius: var(--s115-radius-ctrl) !important; background: var(--s115-surface-raised) !important; color: var(--s115-text) !important; font-size: 13.5px; font-weight: 750; letter-spacing: 0.02em; box-shadow: var(--s115-specular) !important; }
+    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn { background: transparent; color: var(--s115-text-secondary); border: 1px solid transparent; border-radius: var(--s115-radius-ctrl); transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease; }
+    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn:hover { color: var(--s115-text); background: rgba(255, 255, 255, 0.06); }
+    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn.active { color: var(--s115-accent-fg); background: var(--s115-accent-soft); border-color: var(--s115-accent-border); box-shadow: var(--s115-specular); }
+    .top-nav .navbar-buttons .btn:not(.minimal) { background: var(--s115-accent-grad); border-color: var(--s115-accent-border); color: var(--s115-accent-fg); box-shadow: var(--s115-specular); }
+
+    .card:not(.grid-card) { background: var(--s115-surface-card); border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); box-shadow: var(--s115-shadow-card); color: var(--s115-text); }
+    .scene-card.card, .performer-card.card, .movie-card.card, .studio-card.card, .tag-card.card, .gallery-card.card, .image-card.card { background: var(--s115-surface-card); border-radius: var(--s115-radius-card); box-shadow: var(--s115-shadow-card); transition: transform 0.18s ease, box-shadow 0.18s ease; }
+    .scene-card.card > .thumbnail-section, .performer-card.card > .thumbnail-section, .movie-card.card > .thumbnail-section, .studio-card.card > .thumbnail-section, .tag-card.card > .thumbnail-section, .gallery-card.card > .thumbnail-section, .image-card.card > .thumbnail-section { background: #07090d; }
+    .card-section-title { color: var(--s115-text); }
+    .scene-card__date { color: var(--s115-text-secondary); font-variant-numeric: tabular-nums; }
+    .scene-card__description { color: var(--s115-muted); }
+    .scene-card .studio-overlay { top: 10px; right: 10px; height: auto; max-width: min(62%, 210px); background: transparent; }
+    .scene-card .studio-overlay a { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #f1f5f9; font-size: 12px; font-weight: 750; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95); }
+    @media (hover: hover) {
+      .scene-card.card:hover, .performer-card.card:hover, .movie-card.card:hover, .studio-card.card:hover, .tag-card.card:hover, .gallery-card.card:hover, .image-card.card:hover { transform: translateY(-3px); box-shadow: var(--s115-shadow-card-hover); }
+    }
+
+    .btn:not(.minimal) { border-radius: var(--s115-radius-ctrl); transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
+    .btn:not(.minimal):active:not(:disabled) { transform: translateY(1px); }
+    .btn.btn-primary:not(.minimal) { background: var(--s115-accent-grad); border-color: var(--s115-accent-border); color: var(--s115-accent-fg); box-shadow: var(--s115-specular); }
+    .btn.btn-primary:not(.minimal):hover:not(:disabled) { background: var(--s115-accent-grad-hover); }
+    .btn.btn-secondary:not(.minimal) { background: var(--s115-surface-raised); border-color: var(--s115-border); color: var(--s115-text-secondary); }
+    .btn.btn-secondary:not(.minimal):hover:not(:disabled) { border-color: var(--s115-border-strong); color: var(--s115-text); }
+    .form-control, .clearable-text-field, .react-select__control { background: var(--s115-surface-input); border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); color: var(--s115-text); }
+    .form-control:focus, .clearable-text-field:focus { background: var(--s115-surface-solid); border-color: var(--s115-accent-bright); color: #fff; box-shadow: 0 0 0 3px var(--s115-accent-soft); }
+    .dropdown-menu { background: var(--s115-surface-solid); border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-card); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.56); }
+    .dropdown-item { color: var(--s115-text-secondary); }
+    .dropdown-item:hover, .dropdown-item:focus { background: var(--s115-accent-soft); color: #fff; }
+    .sidebar { background: var(--s115-surface-sidebar); border-right: 1px solid var(--s115-border); }
+    .filtered-list-toolbar { padding: 6px 10px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); }
+    .scene-tabs > div:first-child, .detail-header .detail-container { background: var(--s115-surface); border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); box-shadow: var(--s115-shadow-card); }
+    .scene-tabs .tab-content { background: rgba(12, 15, 22, 0.65); border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); padding: 14px 16px 28px; }
+
+    /* Top Nav Workbench Entry & Privacy Toggle */
+    #${taskCenterNavId} { display: inline-flex; align-items: center; gap: 3px; }
+    #${taskCenterNavId} > a { cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+    #${taskCenterNavId} .stash-task-center-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 19px; height: 18px; margin-left: 2px; padding: 0 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); color: #fff; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    #${taskCenterNavId} .stash-task-center-badge.active { background: var(--s115-accent-grad); box-shadow: 0 0 12px var(--s115-accent-soft); }
+    #${taskCenterNavId} .s115-nav-settings-trigger { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: var(--s115-radius-ctrl); background: transparent; color: var(--s115-muted); cursor: pointer; transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease; }
+    #${taskCenterNavId} .s115-nav-settings-trigger:hover { color: var(--s115-text); background: rgba(255, 255, 255, 0.08); border-color: var(--s115-border); }
+    .${privacyModeHiddenClass} { display: none !important; }
+    .${privacyModeSlotClass} { display: inline-flex; align-items: center; }
+    .stash-privacy-mode-toggle { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--s115-text-secondary); cursor: pointer; }
+    .stash-privacy-mode-toggle:hover { color: #fff; }
+    .stash-privacy-mode-label { font-size: 13px; white-space: nowrap; }
+    .stash-privacy-mode-switch { position: relative; display: inline-block; width: 34px; height: 18px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); transition: background 0.18s ease; }
+    .stash-privacy-mode-switch::after { content: ''; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #f8fafc; transition: transform 0.18s ease; }
+    .stash-privacy-mode-toggle[aria-pressed="true"] { color: var(--s115-accent-bright); }
+    .stash-privacy-mode-toggle[aria-pressed="true"] .stash-privacy-mode-switch { background: var(--s115-accent); }
+    .stash-privacy-mode-toggle[aria-pressed="true"] .stash-privacy-mode-switch::after { transform: translateX(16px); }
+    html.stash-privacy-mode .card .thumbnail-section img,
+    html.stash-privacy-mode .card .thumbnail-section video,
+    html.stash-privacy-mode .card .thumbnail-section canvas { filter: blur(22px) saturate(0.85); transform: scale(1.08); transform-origin: center; }
+
+    /* Plugin Settings Banner */
+    #${pluginSettingsShortcutId} { margin: 12px 0; padding: 13px 16px; border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-card); background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; color: var(--s115-text); box-shadow: var(--s115-specular); }
+    #${pluginSettingsShortcutId} .s115-shortcut-actions { display: inline-flex; gap: 8px; }
+
+    /* Category Quick Boards (Partitioned Visual) */
+    #${categoryBoardsId} { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); box-shadow: var(--s115-specular); }
+    #${categoryBoardsId} .s115-board-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    #${categoryBoardsId} .s115-board-divider { width: 1px; height: 20px; margin: 0 4px; background: var(--s115-border); }
+    #${categoryBoardsId} .stash-category-board-label { margin-right: 2px; color: var(--s115-muted); font-size: 12.5px; font-weight: 600; }
+    #${categoryBoardsId} .stash-category-board-link { display: inline-flex; align-items: center; gap: 5px; padding: 5px 14px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(255, 255, 255, 0.035); color: var(--s115-text-secondary); font-size: 13px; font-weight: 600; text-decoration: none; transition: all 0.15s ease; }
+    #${categoryBoardsId} .stash-category-board-link:hover { border-color: var(--s115-border-strong); background: rgba(255, 255, 255, 0.08); color: #fff; text-decoration: none; }
+    #${categoryBoardsId} .stash-category-board-link.active { border-color: var(--s115-accent-border); background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: var(--s115-accent-glow); }
+
+    /* Translucent Frosted Card Status Badges */
+    .thumbnail-section.stash-library-cover { position: relative; }
+    .stash-library-card-status { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 0 8px; padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(52, 211, 153, 0.38); background: rgba(16, 185, 129, 0.16); color: #6ee7b7; font-size: 11.5px; font-weight: 650; line-height: 1.4; white-space: nowrap; vertical-align: middle; pointer-events: none; backdrop-filter: blur(8px); }
+    .stash-library-card-status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+    .stash-library-card-status[data-status="hasWatch"] { border-color: rgba(251, 191, 36, 0.40); background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+    .stash-library-card-status[data-status="filter"] { border-color: rgba(248, 113, 113, 0.40); background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+    .stash-library-card-status[data-status="favorite"] { border-color: rgba(56, 189, 248, 0.42); background: rgba(14, 165, 233, 0.16); color: #7dd3fc; }
+    .stash-library-card-status[data-status="hasFail"] { border-color: rgba(148, 163, 184, 0.34); background: rgba(100, 116, 139, 0.18); color: #cbd5e1; }
+
+    /* Bottom-Centered Three-State Floating Command Dock */
+    #${commandDockId} { position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 10000; max-width: calc(100vw - 24px); transition: transform 0.2s ease, opacity 0.2s ease; }
+    #${commandDockId}[data-dock-state="minimized"] { left: auto; right: 20px; transform: none; }
+    #${commandDockId} .s115-dock-bar { display: inline-flex; align-items: center; gap: 7px; min-height: 46px; padding: 6px 10px; border: 1px solid var(--s115-border); border-radius: 999px; background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); -webkit-backdrop-filter: var(--s115-backdrop); box-shadow: var(--s115-shadow-dock); color: var(--s115-text); }
+    #${commandDockId}[data-dock-state="selected"] .s115-dock-bar { border-color: var(--s115-accent-border); box-shadow: var(--s115-shadow-dock), 0 0 0 1px var(--s115-accent-soft); }
+    #${commandDockId} .s115-dock-bar[hidden], #${commandDockId} .s115-dock-wake[hidden] { display: none !important; }
+    #${commandDockId} .s115-dock-sep { width: 1px; height: 20px; background: var(--s115-border); flex: none; }
+    #${commandDockId} .s115-dock-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 13px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(255, 255, 255, 0.045); color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; transition: all 0.15s ease; }
+    #${commandDockId} .s115-dock-btn:hover:not(:disabled) { border-color: var(--s115-border-strong); background: rgba(255, 255, 255, 0.09); color: #fff; }
+    #${commandDockId} .s115-dock-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    #${commandDockId} .s115-dock-btn.is-scope { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.13); color: #fde68a; }
+    #${commandDockId} .s115-dock-btn.is-scope:hover:not(:disabled) { border-color: rgba(251, 191, 36, 0.72); background: rgba(245, 158, 11, 0.22); color: #fff; }
+    #${commandDockId} .s115-dock-btn.is-primary { border-color: var(--s115-accent-border); background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: var(--s115-accent-glow); font-weight: 700; padding: 0 16px; }
+    #${commandDockId} .s115-dock-btn.is-primary:hover:not(:disabled) { background: var(--s115-accent-grad-hover); }
+    #${commandDockId} .s115-dock-btn.is-ghost { padding: 0 10px; border-color: transparent; background: transparent; color: var(--s115-muted); }
+    #${commandDockId} .s115-dock-btn.is-ghost:hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, 0.07); }
+    #${commandDockId} .s115-dock-sub { padding: 1px 6px; border-radius: 999px; background: rgba(0, 0, 0, 0.26); font-size: 10.5px; font-weight: 600; opacity: 0.88; }
+    #${commandDockId} .s115-dock-sel-pill { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; height: 30px; border-radius: 999px; background: var(--s115-accent-soft); border: 1px solid var(--s115-accent-border); color: var(--s115-text); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #${commandDockId} .s115-dock-sel-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--s115-accent-bright); }
+    #${commandDockId} .s115-dock-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 50%; background: transparent; color: var(--s115-muted); cursor: pointer; }
+    #${commandDockId} .s115-dock-icon-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+    #${commandDockId} .s115-dock-wake { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border: 1px solid var(--s115-border-strong); border-radius: 999px; background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); color: var(--s115-text); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: var(--s115-shadow-dock); cursor: pointer; }
+    #${commandDockId} .s115-dock-wake:hover { border-color: var(--s115-accent-bright); }
+    @media (max-width: 680px) {
+      #${commandDockId} .s115-dock-bar { flex-wrap: wrap; justify-content: center; border-radius: 20px; padding: 7px 9px; gap: 5px; }
+      #${commandDockId} .s115-dock-sep { display: none; }
+      #${commandDockId} .s115-dock-sub { display: none; }
+      #${commandDockId} .s115-dock-btn { height: 32px; padding: 0 10px; font-size: 12px; }
+    }
+
+    /* Detail Page Unified Media Action Bar (Liberates <h1>) */
+    #${sceneActionBarId} { width: 100%; flex-basis: 100%; box-sizing: border-box; margin: 10px 0 14px; padding: 9px 12px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); box-shadow: var(--s115-specular); display: flex; flex-direction: column; gap: 9px; }
+    #${sceneActionBarId}.is-fallback { position: fixed; right: 16px; bottom: 16px; z-index: 10000; width: auto; max-width: calc(100vw - 32px); }
+    #${sceneActionBarId} .s115-actionbar-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+    #${sceneActionBarId} .s115-actionbar-primary { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    #${sceneActionBarId} .s115-actionbar-jhs { display: inline-flex; flex-wrap: wrap; align-items: center; }
+    #${sceneActionBarId} .s115-actionbar-tools { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+    #${sceneActionBarId} .s115-action-btn { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 15px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: var(--s115-surface-raised); color: var(--s115-text); font-size: 13.5px; font-weight: 650; white-space: nowrap; cursor: pointer; transition: all 0.15s ease; }
+    #${sceneActionBarId} .s115-action-btn:hover { border-color: var(--s115-border-strong); color: #fff; }
+    #${sceneActionBarId} .s115-action-btn.is-primary { border-color: var(--s115-accent-border); background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: var(--s115-accent-glow); }
+    #${sceneActionBarId} .s115-action-btn.is-primary:hover { background: var(--s115-accent-grad-hover); }
+    #${sceneActionBarId} .s115-action-btn.is-play { border-color: rgba(52, 211, 153, 0.48); background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    #${sceneActionBarId} .s115-action-btn.is-play:hover { border-color: rgba(52, 211, 153, 0.78); background: rgba(16, 185, 129, 0.28); color: #ecfdf5; }
+    #${sceneActionBarId} .s115-action-btn.active { border-color: var(--s115-accent-border); background: var(--s115-accent-soft); color: #fff; }
+    .stash-jhs-statuses { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(0, 0, 0, 0.24); }
+    .stash-jhs-status-button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.14s ease; }
+    .stash-jhs-status-button:hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, 0.06); }
+    .stash-jhs-status-button[data-status="hasDown"].active { border-color: rgba(52, 211, 153, 0.5); background: rgba(16, 185, 129, 0.24); color: #6ee7b7; }
+    .stash-jhs-status-button[data-status="hasWatch"].active { border-color: rgba(251, 191, 36, 0.5); background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
+    .stash-jhs-status-button[data-status="filter"].active { border-color: rgba(248, 113, 113, 0.5); background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+    .stash-jhs-status-button[data-status="favorite"].active { border-color: rgba(56, 189, 248, 0.5); background: rgba(14, 165, 233, 0.24); color: #7dd3fc; }
+    .stash-jhs-status-button[data-status="hasFail"].active { border-color: rgba(148, 163, 184, 0.45); background: rgba(100, 116, 139, 0.28); color: #e2e8f0; }
+    .stash-jhs-status-button:disabled { opacity: 0.6; cursor: wait; }
+    .stash-jhs-status-error { color: var(--s115-danger); font-size: 12px; padding-left: 6px; }
+    #${jhsGlobalStatusErrorId} { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 12000; max-width: min(720px, calc(100vw - 32px)); padding: 11px 16px; border: 1px solid rgba(248, 113, 113, 0.5); border-radius: var(--s115-radius-ctrl); background: rgba(69, 18, 22, 0.96); color: #ffe4e6; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); font-size: 13px; }
+    #${tagBarId} { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 9px 12px; border-top: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(0, 0, 0, 0.24); color: var(--s115-text); }
+    #${tagBarId}[hidden] { display: none !important; }
+    #${tagBarId} .stash-tag-multi-count { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--s115-accent-bright); }
+    #${tagBarId} .stash-tag-multi-labels { flex: 1 1 180px; min-width: 120px; color: var(--s115-text-secondary); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #${tagBarId} button { height: 30px; padding: 0 12px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: var(--s115-surface-raised); color: var(--s115-text); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    #${tagBarId} button[data-search]:not(:disabled) { border-color: var(--s115-accent-border); background: var(--s115-accent-grad); color: var(--s115-accent-fg); }
+    #${tagBarId} button:disabled { opacity: 0.42; cursor: not-allowed; }
+    a.stash-tag-selectable { cursor: pointer; }
+    a.stash-tag-selected { outline: 2px solid var(--s115-accent-bright); outline-offset: 2px; background-color: var(--s115-accent-soft) !important; color: #fff !important; }
+
+    /* Cinema No-File Playback Pod & Inline Player Overlay */
+    #${av123NoFileId} { position: relative; display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; padding: 0; overflow: hidden; border-radius: var(--s115-radius-card); background: #06070a; border: 1px solid var(--s115-border); }
+    #${av123NoFileId} .s115-av123-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(28px) brightness(0.42) saturate(1.25); transform: scale(1.14); pointer-events: none; }
+    #${av123NoFileId} .stash-av123-cover { position: relative; z-index: 1; display: block; width: 100%; height: 100%; object-fit: contain; }
+    #${av123NoFileId} .stash-av123-cover-shade { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: radial-gradient(circle at center, rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.56)); }
+    #${av123NoFileId} .stash-av123-cover-play { display: inline-flex; flex-direction: column; align-items: center; gap: 11px; border: 0; background: transparent; color: #fff; cursor: pointer; padding: 8px; }
+    #${av123NoFileId} .s115-play-ring { display: flex; align-items: center; justify-content: center; width: 76px; height: 76px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.42); background: rgba(20, 24, 34, 0.56); backdrop-filter: blur(18px) saturate(160%); box-shadow: 0 14px 38px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.25); transition: transform 0.2s ease, background-color 0.2s ease, border-color 0.2s ease; }
+    #${av123NoFileId} .s115-play-ring svg { margin-left: 3px; }
+    #${av123NoFileId} .stash-av123-cover-play:hover .s115-play-ring { transform: scale(1.08); border-color: rgba(255, 255, 255, 0.85); background: var(--s115-accent-soft); }
+    #${av123NoFileId} .s115-play-caption { padding: 4px 13px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(10, 12, 18, 0.68); backdrop-filter: blur(12px); color: #f1f5f9; font-size: 12.5px; font-weight: 600; letter-spacing: 0.02em; }
+    html.${av123ScrollLockClass}, body.${av123ScrollLockClass} { overflow: hidden !important; overscroll-behavior: none; }
+    #${av123OverlayId} { position: fixed; inset: 0; z-index: 30000; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(3, 5, 9, 0.84); backdrop-filter: blur(10px); }
+    #${av123OverlayId} .stash-av123-dialog { width: min(1180px, 96vw); max-height: 92vh; overflow: hidden; border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-shell); background: var(--s115-surface-solid); box-shadow: var(--s115-shadow-shell); display: flex; flex-direction: column; }
+    #${av123OverlayId} .stash-av123-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--s115-border); background: var(--s115-surface-raised); color: var(--s115-text); }
+    #${av123OverlayId} .stash-av123-close { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.06); color: var(--s115-text); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    #${av123OverlayId} .stash-av123-close:hover { border-color: var(--s115-border-strong); background: rgba(255, 255, 255, 0.12); }
+    #${av123OverlayId} .stash-av123-frame-host { width: 100%; aspect-ratio: 16 / 9; max-height: calc(92vh - 52px); overflow: hidden; background: #000; }
+    #${av123OverlayId} iframe { display: block; width: 100%; height: 100%; border: 0; background: #000; }
+
+    /* Semantic Magnet Queue Modal (#stash-115-modal) */
+    #${modalId} { position: fixed; inset: 0; z-index: 20000; background: rgba(4, 6, 11, 0.76); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 16px; }
+    #${modalId} .stash-115-dialog { width: min(980px, 96vw); max-height: 90vh; overflow: hidden; background: var(--s115-surface-solid); border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-shell); box-shadow: var(--s115-shadow-shell); color: var(--s115-text); display: flex; flex-direction: column; }
+    #${modalId} .stash-115-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--s115-border); background: var(--s115-surface-raised); }
+    #${modalId} .stash-115-head h3 { margin: 0; font-size: 16.5px; font-weight: 750; margin-right: auto; }
+    #${modalId} .stash-115-modes { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(0, 0, 0, 0.28); }
+    #${modalId} .stash-115-mode { height: 28px; padding: 0 13px; border: 0; border-radius: 999px; background: transparent; color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 650; cursor: pointer; }
+    #${modalId} .stash-115-mode.active { background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25); }
+    #${modalId} .s115-modal-toolbar { padding: 10px 18px; border-bottom: 1px solid var(--s115-border); background: rgba(0, 0, 0, 0.16); display: flex; flex-direction: column; gap: 8px; }
+    #${modalId} .s115-modal-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    #${modalId} .stash-115-summary-phase { font-weight: 700; color: var(--s115-text); }
+    #${modalId} .stash-115-canonical, #${modalId} .stash-115-filter, #${modalId} .stash-115-mode-note { color: var(--s115-muted); font-size: 12px; }
+    #${modalId} .s115-modal-filter-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    #${modalId} .stash-115-status-filters { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+    #${modalId} .stash-115-status-button, #${modalId} .stash-115-source-button { height: 26px; padding: 0 10px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(255, 255, 255, 0.04); color: var(--s115-text-secondary); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+    #${modalId} .stash-115-status-button.active, #${modalId} .stash-115-source-button.active { border-color: var(--s115-accent-border); background: var(--s115-accent-soft); color: #fff; }
+    #${modalId} .stash-115-status-button[data-status-filter="failed"].active { border-color: rgba(248, 113, 113, 0.55); background: rgba(239, 68, 68, 0.22); color: #fecaca; }
+    #${modalId} .stash-115-source-tools { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    #${modalId} .stash-115-source-tools[hidden] { display: none !important; }
+    #${modalId} .stash-115-source-count { color: var(--s115-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; margin-left: 4px; }
+    #${modalId} .stash-115-body { padding: 0 18px; overflow: hidden; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    #${modalId} .stash-115-error { color: var(--s115-danger); font-size: 12.5px; white-space: pre-wrap; padding-top: 8px; }
+    #${modalId} .stash-115-error:empty { display: none; }
+    #${modalId} .stash-115-items { max-height: 60vh; overflow-y: auto; padding: 8px 0 12px; flex: 1 1 auto; }
+    #${modalId} .stash-115-item { padding: 10px 0; border-bottom: 1px solid var(--s115-border); font-size: 13px; }
+    #${modalId} .stash-115-item:last-child { border-bottom: 0; }
+    #${modalId} .s115-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; line-height: 1.45; }
+    #${modalId} .s115-item-status { padding: 1px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: var(--s115-text-secondary); font-size: 11.5px; font-weight: 650; }
+    #${modalId} .s115-item-status[data-status="ready"] { background: var(--s115-accent-soft); color: var(--s115-accent-bright); }
+    #${modalId} .s115-item-status[data-status="success"] { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    #${modalId} .s115-item-status[data-status="failed"] { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    #${modalId} .stash-115-candidate { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; margin: 7px 0; padding: 10px 12px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.025); transition: border-color 0.14s ease, background-color 0.14s ease; }
+    #${modalId} .stash-115-candidate.selected { border-color: var(--s115-accent-border); background: var(--s115-accent-soft); }
+    #${modalId} .stash-115-candidate input[type="radio"] { margin-top: 3px; accent-color: var(--s115-accent); }
+    #${modalId} .stash-115-candidate-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    #${modalId} .s115-cand-badge { display: inline-flex; align-items: center; padding: 1.5px 8px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06); color: var(--s115-text-secondary); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #${modalId} .s115-cand-badge[data-tone="res-4k"] { border-color: rgba(232, 179, 84, 0.58); background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(234, 179, 8, 0.24)); color: #fde68a; }
+    #${modalId} .s115-cand-badge[data-tone="res-2k"] { border-color: rgba(167, 139, 250, 0.5); background: rgba(139, 92, 246, 0.22); color: #ddd6fe; }
+    #${modalId} .s115-cand-badge[data-tone="res-1080"] { border-color: rgba(56, 189, 248, 0.5); background: rgba(14, 165, 233, 0.2); color: #7dd3fc; }
+    #${modalId} .s115-cand-badge[data-tone="res-720"] { border-color: rgba(148, 163, 184, 0.35); background: rgba(100, 116, 139, 0.2); color: #cbd5e1; }
+    #${modalId} .s115-cand-badge[data-tone="emerald"] { border-color: rgba(52, 211, 153, 0.52); background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+    #${modalId} .s115-cand-badge[data-tone="amber"], #${modalId} .s115-cand-badge[data-tone="preferred"] { border-color: rgba(251, 191, 36, 0.52); background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    #${modalId} .s115-cand-badge[data-tone="tech"] { border-color: rgba(94, 234, 212, 0.35); background: rgba(20, 184, 166, 0.14); color: #99f6e4; }
+    #${modalId} .s115-cand-badge[data-tone="size"] { border-color: rgba(255, 255, 255, 0.18); background: rgba(0, 0, 0, 0.28); color: #f8fafc; }
+    #${modalId} .s115-cand-badge[data-tone="seed-hot"] { border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+    #${modalId} .s115-cand-badge[data-tone="seed-warm"] { border-color: rgba(96, 165, 250, 0.42); background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
+    #${modalId} .s115-cand-badge[data-tone="seed-cold"] { border-color: rgba(148, 163, 184, 0.25); background: rgba(100, 116, 139, 0.14); color: #94a3b8; }
+    #${modalId} .stash-115-candidate-name { margin-top: 6px; color: var(--s115-text); font-size: 12.5px; line-height: 1.45; word-break: break-word; }
+    #${modalId} .stash-115-candidate-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 11.5px; }
+    #${modalId} .s115-cand-btn { display: inline-flex; align-items: center; gap: 4px; height: 23px; padding: 0 9px; border: 1px solid var(--s115-border); border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: var(--s115-text-secondary); font-size: 11px; font-weight: 600; text-decoration: none; cursor: pointer; }
+    #${modalId} .s115-cand-btn:hover { border-color: var(--s115-border-strong); color: #fff; text-decoration: none; }
+    #${modalId} .s115-cand-btn.copied { border-color: rgba(52, 211, 153, 0.55); background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+    #${modalId} .s115-cand-hash { color: var(--s115-muted); font-family: var(--s115-font-mono); font-size: 11px; }
+    #${modalId} .stash-115-candidate-magnet { display: block; margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.35); color: var(--s115-link); font: 11px/1.45 var(--s115-font-mono); white-space: pre-wrap; word-break: break-all; user-select: text; }
+    #${modalId} .stash-115-candidate-magnet[hidden] { display: none !important; }
+    #${modalId} .stash-115-selection-summary { margin: 6px 0; padding: 5px 10px; border-left: 3px solid var(--s115-accent); border-radius: 0 6px 6px 0; background: var(--s115-accent-soft); color: var(--s115-text); font-size: 12px; }
+    #${modalId} .stash-115-progress { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--s115-warning); background: rgba(245, 158, 11, 0.12); color: #fde68a; font: 11.5px/1.5 var(--s115-font-mono); }
+    #${modalId} .stash-115-output { margin-top: 5px; color: #6ee7b7; font: 11px/1.45 var(--s115-font-mono); white-space: pre-wrap; word-break: break-all; }
+    #${modalId} .stash-115-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; padding: 12px 18px; border-top: 1px solid var(--s115-border); background: var(--s115-surface-raised); }
+    #${modalId} .stash-115-controls { display: flex; flex-wrap: wrap; gap: 7px; margin-right: auto; }
+    #${modalId} .s115-apply-btn { background: var(--s115-accent-grad) !important; border-color: var(--s115-accent-border) !important; color: var(--s115-accent-fg) !important; font-weight: 700; box-shadow: var(--s115-accent-glow); }
+    #${modalId} .s115-apply-btn:disabled { opacity: 0.45; box-shadow: none; }
+
+    /* App Workbench Shell (#stash-task-center-modal) */
+    #${taskCenterModalId} { position: fixed; inset: 0; z-index: 10020; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(3, 5, 10, 0.76); backdrop-filter: blur(8px); }
+    #${taskCenterModalId} .stash-task-center-dialog { display: grid; grid-template-columns: 236px minmax(0, 1fr); width: min(1160px, 96vw); height: min(780px, 90vh); overflow: hidden; border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-shell); background: var(--s115-surface-solid); color: var(--s115-text); box-shadow: var(--s115-shadow-shell); }
+    #${taskCenterModalId} .s115-wb-sidebar { display: flex; flex-direction: column; gap: 12px; padding: 15px 12px 13px; border-right: 1px solid var(--s115-border); background: var(--s115-surface-sidebar); overflow-y: auto; }
+    #${taskCenterModalId} .s115-wb-brand { display: flex; flex-direction: column; gap: 7px; padding: 2px 6px 10px; border-bottom: 1px solid var(--s115-border); }
+    #${taskCenterModalId} .s115-wb-brand-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; letter-spacing: 0.01em; color: var(--s115-text); }
+    #${taskCenterModalId} .s115-wb-status-pill { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(52, 211, 153, 0.36); background: rgba(16, 185, 129, 0.14); color: #6ee7b7; font-size: 11px; font-weight: 650; }
+    #${taskCenterModalId} .s115-wb-status-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    #${taskCenterModalId} .s115-wb-status-pill.is-shadow { border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+    #${taskCenterModalId} .s115-wb-nav-section { display: flex; flex-direction: column; gap: 3px; }
+    #${taskCenterModalId} .s115-wb-nav-heading { padding: 0 8px 4px; color: var(--s115-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+    #${taskCenterModalId} .s115-wb-nav-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--s115-radius-ctrl); background: transparent; color: var(--s115-text-secondary); font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; transition: all 0.14s ease; }
+    #${taskCenterModalId} .s115-wb-nav-item:hover { background: rgba(255, 255, 255, 0.05); color: #fff; }
+    #${taskCenterModalId} .s115-wb-nav-item.active { border-color: var(--s115-accent-border); background: var(--s115-accent-soft); color: #fff; font-weight: 700; }
+    #${taskCenterModalId} .s115-wb-nav-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #${taskCenterModalId} .s115-wb-nav-badge { padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); color: #fff; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .s115-wb-nav-badge.active { background: var(--s115-accent); }
+    #${taskCenterModalId} .s115-wb-dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--s115-warning); box-shadow: 0 0 8px rgba(245, 158, 11, 0.8); flex: none; }
+    #${taskCenterModalId} .s115-wb-dirty-dot[hidden] { display: none !important; }
+    #${taskCenterModalId} .s115-wb-theme-box { margin-top: auto; padding: 10px 6px 2px; border-top: 1px solid var(--s115-border); display: flex; flex-direction: column; gap: 6px; }
+    #${taskCenterModalId} .s115-wb-theme-label { display: flex; align-items: center; gap: 6px; color: var(--s115-muted); font-size: 11.5px; font-weight: 650; }
+    #${taskCenterModalId} .s115-wb-theme-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 3px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(0, 0, 0, 0.28); }
+    #${taskCenterModalId} .s115-wb-theme-btn { height: 27px; padding: 0 4px; border: 0; border-radius: calc(var(--s115-radius-ctrl) - 2px); background: transparent; color: var(--s115-muted); font-size: 11.5px; font-weight: 650; cursor: pointer; transition: all 0.14s ease; }
+    #${taskCenterModalId} .s115-wb-theme-btn:hover { color: var(--s115-text); }
+    #${taskCenterModalId} .s115-wb-theme-btn.active { background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28); }
+
+    #${taskCenterModalId} .s115-wb-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--s115-surface-solid); }
+    #${taskCenterModalId} .stash-task-center-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--s115-border); background: var(--s115-surface-raised); flex-wrap: wrap; }
+    #${taskCenterModalId} .s115-wb-head-titles { margin-right: auto; min-width: 140px; }
+    #${taskCenterModalId} .s115-wb-head-titles h3 { margin: 0; font-size: 16px; font-weight: 750; }
+    #${taskCenterModalId} .s115-wb-head-sub { color: var(--s115-muted); font-size: 11.5px; margin-top: 2px; }
+    #${taskCenterModalId} .s115-wb-search-box { position: relative; display: flex; align-items: center; width: min(300px, 100%); }
+    #${taskCenterModalId} .s115-wb-search-icon { position: absolute; left: 10px; color: var(--s115-muted); pointer-events: none; }
+    #${taskCenterModalId} .s115-wb-search-input { width: 100%; height: 32px; padding: 0 54px 0 31px; border: 1px solid var(--s115-border); border-radius: 999px; background: var(--s115-surface-input); color: var(--s115-text); font-size: 12.5px; }
+    #${taskCenterModalId} .s115-wb-search-input:focus { border-color: var(--s115-accent-bright); outline: none; box-shadow: 0 0 0 3px var(--s115-accent-soft); }
+    #${taskCenterModalId} .s115-wb-search-kbd { position: absolute; right: 10px; padding: 1px 6px; border: 1px solid var(--s115-border); border-radius: 5px; color: var(--s115-muted); font: 10.5px/1.3 var(--s115-font-mono); pointer-events: none; }
+    #${taskCenterModalId} .s115-wb-search-clear { position: absolute; right: 7px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.1); color: var(--s115-text); font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+    #${taskCenterModalId} .s115-wb-search-clear[hidden], #${taskCenterModalId} .s115-wb-search-kbd[hidden] { display: none !important; }
+    #${taskCenterModalId} .s115-wb-head-btn { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.045); color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    #${taskCenterModalId} .s115-wb-head-btn:hover { border-color: var(--s115-border-strong); color: #fff; }
+    #${taskCenterModalId} .stash-task-center-body { flex: 1 1 auto; min-height: 0; padding: 16px 20px; overflow-y: auto; overscroll-behavior: contain; }
+    #${taskCenterModalId} .stash-task-center-error { color: var(--s115-danger); font-size: 12.5px; margin-bottom: 8px; }
+    #${taskCenterModalId} .stash-task-center-error:empty { display: none; }
+
+    /* Monitor View KPI Cards, Progress Pod & Segmented Task Stream */
+    #${taskCenterModalId} .stash-task-center-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    #${taskCenterModalId} .stash-task-center-card { position: relative; padding: 12px 14px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); background: var(--s115-surface-raised); box-shadow: var(--s115-specular); overflow: hidden; }
+    #${taskCenterModalId} .stash-task-center-card::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--s115-accent-bright); }
+    #${taskCenterModalId} .stash-task-center-card[data-kpi="waiting"]::before { background: #38bdf8; }
+    #${taskCenterModalId} .stash-task-center-card[data-kpi="ready"]::before { background: var(--s115-warning); }
+    #${taskCenterModalId} .stash-task-center-card[data-kpi="failed"]::before { background: var(--s115-danger); }
+    #${taskCenterModalId} .stash-task-center-card span { display: block; color: var(--s115-muted); font-size: 12px; font-weight: 600; }
+    #${taskCenterModalId} .stash-task-center-card strong { display: block; margin-top: 4px; font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--s115-text); }
+    #${taskCenterModalId} .stash-task-center-card small { display: block; margin-top: 3px; color: var(--s115-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .s115-magnet-pod { padding: 13px 15px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); background: var(--s115-surface-raised); margin-bottom: 14px; }
+    #${taskCenterModalId} .s115-magnet-pod-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    #${taskCenterModalId} .s115-magnet-pod-head h4 { margin: 0; font-size: 14px; font-weight: 750; }
+    #${taskCenterModalId} .s115-magnet-pct { padding: 2px 9px; border-radius: 999px; background: var(--s115-accent-soft); color: var(--s115-accent-bright); font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .stash-task-center-progress { height: 8px; margin: 10px 0; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+    #${taskCenterModalId} .stash-task-center-progress > div { height: 100%; border-radius: 999px; background: var(--s115-accent-grad); transition: width 0.25s ease; }
+    #${taskCenterModalId} .s115-magnet-pills { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+    #${taskCenterModalId} .s115-magnet-pill { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--s115-border); background: rgba(0, 0, 0, 0.22); color: var(--s115-text-secondary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .s115-magnet-errors { margin-top: 8px; font-size: 12px; color: var(--s115-warning); }
+    #${taskCenterModalId} .s115-monitor-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    #${taskCenterModalId} .s115-seg-group { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(0, 0, 0, 0.24); }
+    #${taskCenterModalId} .s115-seg-btn { height: 27px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: var(--s115-muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; cursor: pointer; }
+    #${taskCenterModalId} .s115-seg-btn.active { background: var(--s115-accent-grad); color: var(--s115-accent-fg); }
+    #${taskCenterModalId} .stash-task-center-row { padding: 11px 13px; margin-bottom: 8px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.02); }
+    #${taskCenterModalId} .stash-task-center-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+    #${taskCenterModalId} .stash-task-center-status { padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); color: #fff; font-size: 11px; font-weight: 650; }
+    #${taskCenterModalId} .stash-task-center-status[data-tone="active"] { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+    #${taskCenterModalId} .stash-task-center-status[data-tone="success"] { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+    #${taskCenterModalId} .stash-task-center-status[data-tone="failed"] { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+    #${taskCenterModalId} .stash-task-center-status[data-tone="waiting"] { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    #${taskCenterModalId} .stash-task-center-time { margin-left: auto; color: var(--s115-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .stash-task-center-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    #${taskCenterModalId} .stash-task-center-action { height: 26px; padding: 0 9px; border: 1px solid var(--s115-border); border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: var(--s115-text-secondary); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+    #${taskCenterModalId} .stash-task-center-action:hover:not(:disabled) { border-color: var(--s115-border-strong); color: #fff; }
+    #${taskCenterModalId} .stash-task-center-action.is-queue-open { border-color: var(--s115-accent-border); background: var(--s115-accent-soft); color: #fff; }
+    #${taskCenterModalId} .stash-task-center-action[data-task-action="cancel"] { border-color: rgba(248, 113, 113, 0.35); color: #fecaca; }
+    #${taskCenterModalId} .stash-task-center-action:disabled { opacity: 0.38; cursor: not-allowed; }
+    #${taskCenterModalId} .stash-task-center-meta { margin-top: 5px; color: var(--s115-muted); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .stash-task-center-empty { padding: 24px 12px; text-align: center; color: var(--s115-muted); font-size: 13px; }
+
+    /* 6-Page Settings, Toggle Switch Cards, Progressive Drawers & Sticky Footer */
+    #${taskCenterModalId} .stash-settings-wrap { display: flex; flex-direction: column; gap: 14px; }
+    #${taskCenterModalId} .stash-settings-banner { padding: 10px 13px; border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-ctrl); background: var(--s115-accent-soft); color: var(--s115-text); font-size: 12.5px; line-height: 1.55; }
+    #${taskCenterModalId} .stash-settings-banner.warn { border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.14); color: #fde68a; }
+    #${taskCenterModalId} .s115-search-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 13px; border: 1px solid var(--s115-accent-border); border-radius: var(--s115-radius-ctrl); background: rgba(0, 0, 0, 0.26); font-size: 12.5px; color: var(--s115-text); }
+    #${taskCenterModalId} .s115-search-banner[hidden] { display: none !important; }
+    #${taskCenterModalId} .stash-settings-group { padding: 16px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-card); background: var(--s115-surface-raised); box-shadow: var(--s115-specular); }
+    #${taskCenterModalId} .stash-settings-group[hidden] { display: none !important; }
+    #${taskCenterModalId} .stash-settings-group h4 { margin: 0 0 4px; font-size: 15px; font-weight: 750; color: var(--s115-text); }
+    #${taskCenterModalId} .s115-group-desc { margin: 0 0 14px; color: var(--s115-muted); font-size: 12px; }
+    #${taskCenterModalId} .s115-subcard-title { grid-column: 1 / -1; margin: 8px 0 2px; padding-top: 10px; border-top: 1px solid var(--s115-border); color: var(--s115-accent-bright); font-size: 12.5px; font-weight: 750; letter-spacing: 0.02em; }
+    #${taskCenterModalId} .s115-subcard-title:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+    #${taskCenterModalId} .stash-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 14px; align-items: start; }
+    #${taskCenterModalId} .stash-settings-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--s115-text-secondary); }
+    #${taskCenterModalId} .stash-settings-field.full { grid-column: 1 / -1; }
+    #${taskCenterModalId} .stash-settings-field[hidden] { display: none !important; }
+    #${taskCenterModalId} .stash-settings-label-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 22px; }
+    #${taskCenterModalId} .stash-settings-field label { font-weight: 650; color: var(--s115-text); margin: 0; }
+    #${taskCenterModalId} .s115-collapsed-hit-badge { padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.14); color: #fcd34d; font-size: 10.5px; font-weight: 650; }
+    #${taskCenterModalId} .s115-collapsed-hit-badge[hidden] { display: none !important; }
+
+    /* 17 Modern Toggle Switch Card Rows */
+    #${taskCenterModalId} .stash-settings-field.s115-toggle-card { padding: 10px 13px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(0, 0, 0, 0.2); transition: border-color 0.15s ease, background-color 0.15s ease; }
+    #${taskCenterModalId} .stash-settings-field.s115-toggle-card.is-checked { border-color: var(--s115-border-strong); background: rgba(255, 255, 255, 0.03); }
+    #${taskCenterModalId} .stash-settings-field.s115-toggle-card.is-warning-card { border-color: rgba(251, 191, 36, 0.42); background: rgba(245, 158, 11, 0.08); }
+    #${taskCenterModalId} .s115-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    #${taskCenterModalId} .s115-toggle-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+    #${taskCenterModalId} .s115-toggle-title { cursor: pointer; font-size: 13px; font-weight: 650; color: var(--s115-text); }
+    #${taskCenterModalId} .s115-switch { position: relative; display: inline-flex; align-items: center; width: 42px; height: 24px; flex: 0 0 42px; cursor: pointer; margin: 0; }
+    #${taskCenterModalId} .s115-switch-input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; pointer-events: none; }
+    #${taskCenterModalId} .s115-switch-track { position: relative; width: 42px; height: 24px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.14); transition: background 0.18s ease, border-color 0.18s ease; }
+    #${taskCenterModalId} .s115-switch-thumb { position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #f8fafc; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); transition: transform 0.18s cubic-bezier(0.2, 0.85, 0.32, 1.2); }
+    #${taskCenterModalId} .s115-switch-input:checked + .s115-switch-track { background: var(--s115-accent); border-color: var(--s115-accent-border); }
+    #${taskCenterModalId} .s115-switch-input:checked + .s115-switch-track .s115-switch-thumb { transform: translateX(18px); }
+    #${taskCenterModalId} .s115-switch-input:focus-visible + .s115-switch-track { outline: 2px solid var(--s115-accent-bright); outline-offset: 2px; }
+    #${taskCenterModalId} .s115-switch-input:disabled + .s115-switch-track { opacity: 0.45; cursor: not-allowed; }
+
+    #${taskCenterModalId} .s115-drawer-toggle { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border: 1px dashed var(--s115-border-strong); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.025); color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 650; cursor: pointer; text-align: left; }
+    #${taskCenterModalId} .s115-drawer-toggle:hover { color: #fff; background: rgba(255, 255, 255, 0.05); }
+    #${taskCenterModalId} .s115-drawer-toggle[hidden], #${taskCenterModalId} .s115-inline-hint[hidden] { display: none !important; }
+    #${taskCenterModalId} .s115-inline-hint { grid-column: 1 / -1; padding: 8px 11px; border-radius: var(--s115-radius-ctrl); border: 1px solid rgba(251, 191, 36, 0.4); background: rgba(245, 158, 11, 0.11); color: #fde68a; font-size: 12px; }
+
+    #${taskCenterModalId} .stash-settings-field input[type="text"],
+    #${taskCenterModalId} .stash-settings-field input[type="password"],
+    #${taskCenterModalId} .stash-settings-field input[type="number"],
+    #${taskCenterModalId} .stash-settings-field select,
+    #${taskCenterModalId} .stash-settings-field textarea { width: 100%; box-sizing: border-box; padding: 8px 11px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: var(--s115-surface-input); color: var(--s115-text); font-size: 13px; }
+    #${taskCenterModalId} .stash-settings-field textarea { min-height: 62px; resize: vertical; font-family: var(--s115-font-mono); }
+    #${taskCenterModalId} .stash-settings-hint { color: var(--s115-muted); font-size: 11.5px; line-height: 1.45; }
+    #${taskCenterModalId} .stash-settings-secret-row { display: flex; gap: 8px; align-items: center; }
+    #${taskCenterModalId} .stash-settings-secret-badge { flex: none; padding: 1.5px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; }
+    #${taskCenterModalId} .stash-settings-secret-badge.ok { background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(52, 211, 153, 0.42); color: #6ee7b7; }
+    #${taskCenterModalId} .stash-settings-secret-badge.empty { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--s115-border); color: var(--s115-muted); }
+    #${taskCenterModalId} .s115-secret-clear-pill { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.04); color: var(--s115-text-secondary); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; margin: 0; }
+    #${taskCenterModalId} .s115-secret-clear-pill.is-clearing { border-color: rgba(248, 113, 113, 0.55); background: rgba(239, 68, 68, 0.18); color: #fecaca; }
+    #${taskCenterModalId} .stash-settings-preview { grid-column: 1 / -1; margin-top: 4px; padding: 10px 12px; border: 1px dashed var(--s115-border-strong); border-radius: var(--s115-radius-ctrl); background: rgba(0, 0, 0, 0.28); font: 12px/1.6 var(--s115-font-mono); color: var(--s115-text-secondary); word-break: break-all; white-space: pre-line; }
+    #${taskCenterModalId} .stash-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 12px; }
+    #${taskCenterModalId} .stash-settings-btn { height: 34px; padding: 0 14px; border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.06); color: var(--s115-text); font-size: 12.5px; font-weight: 650; cursor: pointer; transition: all 0.14s ease; }
+    #${taskCenterModalId} .stash-settings-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+    #${taskCenterModalId} .stash-settings-btn.primary { border-color: var(--s115-accent-border); background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: var(--s115-accent-glow); padding: 0 18px; font-size: 13px; font-weight: 700; }
+    #${taskCenterModalId} .stash-settings-btn.primary:hover:not(:disabled) { background: var(--s115-accent-grad-hover); }
+    #${taskCenterModalId} .stash-settings-btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+    #${taskCenterModalId} .stash-settings-test-out { margin-top: 8px; padding: 9px 12px; border-radius: var(--s115-radius-ctrl); background: rgba(0, 0, 0, 0.35); border: 1px solid var(--s115-border); font: 12px/1.55 var(--s115-font-mono); white-space: pre-wrap; word-break: break-word; color: var(--s115-text-secondary); }
+    #${taskCenterModalId} .stash-settings-test-out.ok { border-color: rgba(52, 211, 153, 0.5); color: #a7f3d0; }
+    #${taskCenterModalId} .stash-settings-test-out.fail { border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+
+    /* Sticky Frosted Save Footer */
+    #${taskCenterModalId} .s115-wb-footer { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 20px; border-top: 1px solid var(--s115-border); background: var(--s115-surface); backdrop-filter: var(--s115-backdrop); }
+    #${taskCenterModalId} .s115-wb-footer[hidden] { display: none !important; }
+    #${taskCenterModalId} .s115-wb-dirty-status { font-size: 12.5px; color: var(--s115-muted); font-variant-numeric: tabular-nums; }
+    #${taskCenterModalId} .s115-wb-dirty-status.is-dirty { color: #fcd34d; font-weight: 700; }
+    #${taskCenterModalId} .s115-wb-dirty-status.is-saved { color: #6ee7b7; font-weight: 650; }
+    #${taskCenterModalId} .s115-wb-footer-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+
+    /* Help ? Button & 4-Section Popover */
+    #${taskCenterModalId} .stash-settings-help-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 19px; height: 19px; margin: 0; padding: 0; border: 1px solid var(--s115-border-strong); border-radius: 50%; background: var(--s115-accent-soft); color: var(--s115-text); font-size: 11.5px; font-weight: 800; line-height: 1; cursor: pointer; user-select: none; }
+    #${taskCenterModalId} .stash-settings-help-btn:hover, #${taskCenterModalId} .stash-settings-help-btn.is-open { border-color: var(--s115-accent-border); background: var(--s115-accent-grad); color: var(--s115-accent-fg); }
+    .stash-settings-popover { position: fixed; z-index: 10040; box-sizing: border-box; width: min(420px, calc(100vw - 24px)); max-height: min(420px, calc(100vh - 28px)); display: flex; flex-direction: column; overflow: visible; pointer-events: auto; }
+    .stash-settings-popover-inner { position: relative; z-index: 1; display: flex; flex-direction: column; width: 100%; max-height: inherit; min-height: 0; overflow: hidden; border: 1px solid var(--s115-border-strong); border-radius: var(--s115-radius-card); background: var(--s115-surface-solid); color: var(--s115-text); font-size: 12.5px; line-height: 1.58; box-shadow: 0 22px 56px rgba(0, 0, 0, 0.72), var(--s115-specular); }
+    .stash-settings-popover-arrow { position: absolute; z-index: 2; width: 12px; height: 12px; box-sizing: border-box; pointer-events: none; transform: translateX(-50%) rotate(45deg); background: var(--s115-surface-solid); }
+    .stash-settings-popover[data-placement="top"] .stash-settings-popover-arrow { bottom: -6px; border-right: 1px solid var(--s115-border-strong); border-bottom: 1px solid var(--s115-border-strong); }
+    .stash-settings-popover[data-placement="bottom"] .stash-settings-popover-arrow { top: -6px; border-left: 1px solid var(--s115-border-strong); border-top: 1px solid var(--s115-border-strong); }
+    .stash-settings-popover-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; border-bottom: 1px solid var(--s115-border); background: var(--s115-surface-raised); }
+    .stash-settings-popover-title { color: var(--s115-accent-bright); font-size: 13px; font-weight: 750; }
+    .stash-settings-popover-close { width: 24px; height: 24px; padding: 0; border: 1px solid var(--s115-border); border-radius: 6px; background: rgba(255, 255, 255, 0.06); color: var(--s115-text); font-size: 15px; cursor: pointer; }
+    .stash-settings-popover-body { flex: 1 1 auto; min-height: 0; padding: 10px 13px 12px; overflow-y: auto; overscroll-behavior: contain; }
+    .stash-settings-popover-sec { margin-top: 8px; }
+    .stash-settings-popover-sec:first-child { margin-top: 0; }
+    .stash-settings-popover-sec-title { color: var(--s115-accent-bright); font-weight: 700; margin-right: 4px; }
+    .stash-settings-popover-sec-text { white-space: pre-line; word-break: break-word; color: var(--s115-text-secondary); }
+    .stash-settings-popover-sec.is-risk { margin-top: 9px; padding: 8px 10px; border: 1px solid rgba(251, 191, 36, 0.45); border-left: 3px solid var(--s115-warning); border-radius: 8px; background: rgba(245, 158, 11, 0.12); color: #fde68a; }
+    .stash-settings-popover-sec.is-risk .stash-settings-popover-sec-title { color: #fbbf24; }
+    .stash-settings-popover-sec.is-risk .stash-settings-popover-sec-text { color: #fef3c7; }
+    .stash-settings-help-examples { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+    .stash-settings-help-example { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 8px; border: 1px solid var(--s115-border); border-radius: 7px; background: rgba(0, 0, 0, 0.35); }
+    .stash-settings-help-ex-tag { padding: 1px 6px; border-radius: 4px; background: var(--s115-accent-soft); color: var(--s115-text); font-size: 11px; font-weight: 650; }
+    .stash-settings-help-ex-code { flex: 1 1 auto; min-width: 120px; color: #f8fafc; font: 11.5px/1.45 var(--s115-font-mono); word-break: break-all; user-select: all; }
+    .stash-settings-help-copy { margin-left: auto; padding: 2px 9px; border: 1px solid var(--s115-border-strong); border-radius: 5px; background: var(--s115-surface-raised); color: var(--s115-text); font-size: 11px; font-weight: 650; cursor: pointer; }
+    .stash-settings-help-copy.copied { border-color: rgba(52, 211, 153, 0.6); background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+
+    /* Responsive Mobile Workbench (<= 768px) */
+    @media (max-width: 768px) {
+      #${taskCenterModalId} { padding: 6px; }
+      #${taskCenterModalId} .stash-task-center-dialog { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); width: 100%; height: min(94vh, 100%); }
+      #${taskCenterModalId} .s115-wb-sidebar { flex-direction: column; gap: 8px; padding: 10px 12px 8px; border-right: 0; border-bottom: 1px solid var(--s115-border); overflow: visible; }
+      #${taskCenterModalId} .s115-wb-brand { flex-direction: row; align-items: center; justify-content: space-between; padding: 0 0 6px; }
+      #${taskCenterModalId} .s115-wb-nav-heading { display: none; }
+      #${taskCenterModalId} .s115-wb-nav-scroll { display: flex; flex-direction: row; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+      #${taskCenterModalId} .s115-wb-nav-scroll::-webkit-scrollbar { display: none; }
+      #${taskCenterModalId} .s115-wb-nav-section { flex-direction: row; gap: 6px; flex: none; }
+      #${taskCenterModalId} .s115-wb-nav-item { width: auto; flex: none; padding: 6px 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.04); font-size: 12.5px; }
+      #${taskCenterModalId} .s115-wb-theme-box { margin-top: 0; padding: 4px 0 0; border-top: 0; flex-direction: row; align-items: center; justify-content: space-between; }
+      #${taskCenterModalId} .s115-wb-theme-pills { width: 180px; }
+      #${taskCenterModalId} .stash-task-center-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #${taskCenterModalId} .stash-settings-grid { grid-template-columns: minmax(0, 1fr); }
+      #${taskCenterModalId} .s115-wb-search-box { width: 100%; order: 3; }
+      #${taskCenterModalId} .s115-wb-footer { padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+      #${taskCenterModalId} .stash-settings-help-btn { width: 22px; height: 22px; font-size: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
+  `;
+  document.head.appendChild(themeStyle);
+
+  function updateThemeSwitcherUi() {
+    document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+      const active = btn.dataset.themeChoice === currentTheme;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function applyTheme(themeName, persist = true) {
+    currentTheme = VALID_THEMES.includes(themeName) ? themeName : 'linear';
+    document.documentElement.setAttribute('data-s115-theme', currentTheme);
+    themeStyle.dataset.stash115Theme = currentTheme;
+    if (persist) {
+      try { window.localStorage.setItem(themeStorageKey, currentTheme); } catch (_) {}
+    }
+    updateThemeSwitcherUi();
+  }
   function isLoginRoute() {
     return /^\/login(?:\/|$)/.test(window.location.pathname);
   }
@@ -77,562 +812,37 @@
       return false;
     }
   }
-  let taskCenterActiveTab = 'tasks';
-  let settingsState = null;
-  let settingsLoading = false;
-  let pollTimer = null;
-  let taskCenterTimer = null;
-  let taskCenterPending = false;
-  let taskCenterOpen = false;
-  let taskCenterStarted = false;
-  let taskCenterPayload = null;
-  let activeJobId = '';
-  let av123RequestSerial = 0;
-  let av123EscapeHandler = null;
-  let librarySceneIds = null;
-  let librarySceneIdsFetchedAt = 0;
-  let librarySceneIdsPending = null;
-  let librarySceneIdsRetryAt = 0;
-  let libraryBadgeRefreshTimer = null;
-  let libraryBadgeSuccessSignature = '';
-  let stopSceneListReturnRestore = null;
-  const optimisticLibrarySceneIds = new Set();
-  let jhsStatusByScene = null;
-  const jhsCheckedSceneIds = new Set();
-  let jhsMarkersFetchedAt = 0;
-  let jhsMarkersPending = null;
-  let jhsMarkersPendingIds = new Set();
-  let jhsMarkersForceRefresh = true;
-  let jhsSceneRequestedFor = '';
-  let jhsSceneRequestPending = null;
-  let tagSelectionMode = false;
-  let tagSelectionSceneId = '';
-  let privacyMode = false;
-  try { privacyMode = window.localStorage.getItem(privacyModeStorageKey) === '1'; } catch (_) { /* Storage can be unavailable. */ }
-  document.documentElement.classList.toggle('stash-privacy-mode', privacyMode);
-  const selectedTags = new Map();
 
-  const style = document.createElement('style');
-  style.textContent = `
-    .stash-115-inline { display:inline-flex; align-items:center; justify-content:center; margin:0 0 0 14px; padding:9px 20px; border-radius:7px; font-size:15px; font-weight:650; line-height:1.15; white-space:nowrap; vertical-align:middle; box-shadow:0 3px 12px rgba(0,0,0,.28); }
-    h1.stash-115-title-row { display:flex; align-items:center; flex-wrap:wrap; gap:0 14px; }
-    h1.stash-115-title-row .stash-115-inline { margin-left:0; }
-    .stash-115-scene-fallback { position:fixed; right:18px; bottom:18px; z-index:10000; margin:0; white-space:nowrap; box-shadow:0 4px 18px rgba(0,0,0,.35); }
-    .stash-115-batch-dock { position:fixed; bottom:18px; z-index:10000; box-sizing:border-box; width:min(272px,var(--stash-115-scene-card-width,272px),calc(50% - 26px)); padding:12px; border:1px solid rgba(137,158,180,.36); border-radius:13px; background:linear-gradient(180deg,rgba(32,40,48,.98),rgba(19,24,29,.98)); color:#edf2f6; box-shadow:0 18px 48px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.34); backdrop-filter:blur(12px); }
-    .stash-115-filter-batch-dock { left:20px; }
-    .stash-115-selection-batch-dock { right:20px; }
-    .stash-115-batch-dock-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
-    .stash-115-batch-dock-title { font-size:13px; font-weight:750; letter-spacing:.02em; color:#f1f5f8; }
-    .stash-115-batch-dock-summary { flex:none; padding:2px 8px; border:1px solid rgba(126,146,166,.38); border-radius:999px; background:rgba(77,91,104,.28); color:#b8c4ce; font-size:11.5px; font-weight:650; line-height:1.45; }
-    .stash-115-batch-dock-summary.has-selection { border-color:rgba(90,161,239,.62); background:rgba(42,105,177,.28); color:#cfe6ff; }
-    .stash-115-batch-dock-body { display:flex; flex-direction:column; gap:9px; }
-    .stash-115-page-selection { display:flex; gap:8px; }
-    .stash-115-page-selection .btn { flex:1; margin:0; padding:7px 10px; border:1px solid #566575; border-radius:7px; background:#303b46; color:#edf2f6; font-size:12.5px; font-weight:650; white-space:nowrap; box-shadow:none; }
-    .stash-115-page-selection .btn:not(:disabled):hover { border-color:#8296a9; background:#3b4855; }
-    .stash-115-batch-dock .btn { margin:0; transition:transform .12s ease,background-color .12s ease,border-color .12s ease,box-shadow .12s ease; }
-    .stash-115-batch-dock .btn:focus-visible { outline:2px solid #77b7ff; outline-offset:2px; }
-    .stash-115-batch-dock .btn:active:not(:disabled) { transform:translateY(1px); }
-    .stash-115-batch-dock .stash-115-batch-primary { width:100%; min-width:0; padding:10px 7px; border:1px solid #69a7f2; border-radius:8px; background:linear-gradient(180deg,#3d8be8,#2c70c9); color:#fff; font-size:13px; font-weight:750; line-height:1.25; white-space:nowrap; box-shadow:0 7px 18px rgba(37,105,194,.32); }
-    .stash-115-batch-dock .stash-115-batch-primary:not(:disabled):hover { border-color:#8ec0f8; background:linear-gradient(180deg,#4a98f2,#317bd9); box-shadow:0 9px 22px rgba(37,105,194,.42); }
-    .stash-115-batch-dock .stash-115-batch-primary:disabled { opacity:.52; cursor:not-allowed; box-shadow:none; }
-    .stash-115-batch-scope-note { display:flex; align-items:center; gap:7px; padding-top:9px; border-top:1px solid rgba(137,158,180,.22); color:#e6bd78; font-size:11.5px; line-height:1.45; }
-    .stash-115-batch-scope-note::before { content:''; flex:none; width:6px; height:6px; border-radius:50%; background:#e5a644; box-shadow:0 0 0 3px rgba(229,166,68,.15); }
-    .stash-115-batch-scope-note strong { flex:none; color:#ffd79a; font-weight:750; white-space:nowrap; }
-    .stash-115-batch-dock .stash-115-batch-scope-button { width:100%; min-width:0; padding:9px 6px; border:1px solid rgba(224,163,76,.72); border-radius:8px; background:rgba(55,45,31,.72); color:#ffdc9f; font-size:12px; font-weight:700; line-height:1.35; white-space:nowrap; box-shadow:none; }
-    .stash-115-batch-dock .stash-115-batch-scope-button:not(:disabled):hover { border-color:#f0b965; background:rgba(92,64,29,.58); color:#fff1d8; }
-    .stash-115-batch-dock .stash-115-batch-primary:disabled,.stash-115-batch-dock .stash-115-batch-scope-button:disabled,.stash-115-page-selection .btn:disabled { opacity:.52; cursor:not-allowed; }
-    @media (max-width:640px) {
-      .stash-115-batch-dock { bottom:max(12px,env(safe-area-inset-bottom)); width:min(272px,var(--stash-115-scene-card-width,272px),calc(50% - 26px)); padding:10px; }
-      .stash-115-filter-batch-dock { left:20px; }
-      .stash-115-selection-batch-dock { right:20px; }
-      .stash-115-batch-dock-head { flex-wrap:wrap; align-items:flex-start; gap:5px 6px; margin-bottom:8px; }
-      .stash-115-batch-dock-title { font-size:12px; line-height:1.25; }
-      .stash-115-batch-dock-summary { max-width:22vw; padding:1px 6px; font-size:10.5px; line-height:1.25; text-align:right; white-space:normal; }
-      .stash-115-batch-dock .stash-115-batch-primary { padding:9px 5px; font-size:12px; line-height:1.28; white-space:normal; }
-      .stash-115-batch-dock .stash-115-batch-scope-button { padding:8px 4px; font-size:11px; line-height:1.3; white-space:normal; }
-      .stash-115-batch-scope-note { position:relative; display:block; padding-top:7px; padding-left:11px; font-size:10px; }
-      .stash-115-batch-scope-note::before { position:absolute; left:0; top:12px; margin:0; }
-      .stash-115-batch-scope-note strong { display:block; margin-bottom:2px; white-space:normal; }
-      .stash-115-page-selection { gap:5px; }
-      .stash-115-page-selection .btn { padding:6px 4px; font-size:11px; }
+  async function fetchJson(path, options = {}) {
+    const response = await fetch(apiBase + path, {
+      ...options,
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    });
+    let payload = {};
+    try { payload = await response.json(); } catch (_) {}
+    if (!response.ok) {
+      const error = new Error(payload.error || `请求失败 HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
-    @media (max-width:350px) {
-      .stash-115-batch-dock-head { gap:5px 4px; }
-      .stash-115-batch-dock-summary { padding:1px 4px; }
-      .stash-115-batch-scope-note { font-size:9.5px; }
-      .stash-115-page-selection { flex-direction:column; gap:5px; }
-    }
-    .thumbnail-section.stash-library-cover { position:relative; }
-    .${libraryBadgeClass} { position:absolute; top:8px; left:8px; z-index:6; padding:3px 8px; border:1px solid rgba(255,255,255,.42); border-radius:5px; background:rgba(26,116,72,.96); color:#fff; font-size:12px; font-weight:700; line-height:1.35; pointer-events:none; box-shadow:0 2px 8px rgba(0,0,0,.48); }
-    .${libraryBadgeClass}[data-status="hasWatch"] { background:rgba(178,124,16,.97); }
-    .${libraryBadgeClass}[data-status="filter"] { background:rgba(178,43,43,.97); }
-    .${libraryBadgeClass}[data-status="favorite"] { background:rgba(35,123,162,.97); }
-    .${libraryBadgeClass}[data-status="hasFail"] { background:rgba(91,98,106,.97); }
-    .stash-library-card-status { display:inline-flex; align-items:center; justify-content:center; margin:0 0 0 10px; padding:3px 8px; border:1px solid rgba(255,255,255,.32); border-radius:5px; background:rgba(26,116,72,.96); color:#fff; font-size:12px; font-weight:700; line-height:1.35; white-space:nowrap; vertical-align:middle; pointer-events:none; }
-    .stash-library-card-status[data-status="hasWatch"] { background:rgba(178,124,16,.97); }
-    .stash-library-card-status[data-status="filter"] { background:rgba(178,43,43,.97); }
-    .stash-library-card-status[data-status="favorite"] { background:rgba(35,123,162,.97); }
-    .stash-library-card-status[data-status="hasFail"] { background:rgba(91,98,106,.97); }
-    .stash-jhs-statuses { display:inline-flex; flex-wrap:wrap; align-items:center; gap:7px; margin:0; vertical-align:middle; }
-    .stash-jhs-status-button { padding:7px 13px; border:1px solid #596775; border-radius:6px; background:#303943; color:#e8edf2; font-size:13px; font-weight:650; line-height:1.2; cursor:pointer; }
-    .stash-jhs-status-button:hover { border-color:#8ca1b5; background:#3b4651; }
-    .stash-jhs-status-button[data-status="hasDown"].active { border-color:#63b845; background:#34752a; color:#fff; }
-    .stash-jhs-status-button[data-status="hasWatch"].active { border-color:#d6a938; background:#8b6813; color:#fff; }
-    .stash-jhs-status-button[data-status="filter"].active { border-color:#db5555; background:#9d2d2d; color:#fff; }
-    .stash-jhs-status-button[data-status="favorite"].active { border-color:#45a9d2; background:#236b89; color:#fff; }
-    .stash-jhs-status-button[data-status="hasFail"].active { border-color:#8e969e; background:#525960; color:#fff; }
-    .stash-jhs-status-button:disabled { opacity:.7; cursor:wait; }
-    .stash-jhs-status-error { width:100%; color:#ff9d9d; font-size:12px; }
-    #${jhsGlobalStatusErrorId} { position:fixed; top:16px; left:50%; transform:translateX(-50%); z-index:12000; max-width:min(720px,calc(100vw - 32px)); padding:11px 16px; border:1px solid #b95858; border-radius:7px; background:rgba(87,28,28,.97); color:#ffe4e4; box-shadow:0 4px 20px rgba(0,0,0,.4); font-size:13px; }
-    #${categoryBoardsId} { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 16px; padding:12px 14px; border:1px solid rgba(127,127,127,.25); border-radius:8px; background:rgba(32,37,43,.92); }
-    #${categoryBoardsId} .stash-category-board-label { margin-right:4px; color:#b9c4ce; font-size:13px; }
-    #${categoryBoardsId} .stash-category-board-link { padding:6px 16px; border:1px solid #49525c; border-radius:6px; color:#dbe3ea; text-decoration:none; }
-    #${categoryBoardsId} .stash-category-board-link:hover { border-color:#7d91a6; color:#fff; text-decoration:none; }
-    #${categoryBoardsId} .stash-category-board-link.active { border-color:#3f80c3; background:#245b8c; color:#fff; }
-    .${tagToggleId} { padding:7px 14px; border:1px solid #596775; border-radius:7px; background:#303943; color:#e8edf2; font-size:13px; font-weight:650; cursor:pointer; }
-    .${tagToggleId}.active { border-color:#3f80c3; background:#245b8c; color:#fff; }
-    #${tagBarId} { display:flex; flex-wrap:wrap; align-items:center; gap:9px; margin:10px 0 16px; padding:10px 12px; border:1px solid #3f80c3; border-radius:8px; background:rgba(21,42,60,.96); color:#e8f2fb; box-shadow:0 5px 20px rgba(0,0,0,.3); }
-    #${tagBarId}[hidden] { display:none !important; }
-    #${tagBarId} .stash-tag-multi-count { font-weight:700; }
-    #${tagBarId} .stash-tag-multi-labels { min-width:120px; max-width:min(760px,70vw); color:#c5d8e9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    #${tagBarId} button { padding:6px 12px; border:1px solid #63788b; border-radius:6px; background:#344555; color:#f2f7fb; cursor:pointer; }
-    #${tagBarId} button:hover:not(:disabled) { border-color:#8fb5d4; background:#40586c; }
-    #${tagBarId} button:disabled { opacity:.45; cursor:not-allowed; }
-    a.stash-tag-selectable { cursor:pointer; }
-    a.stash-tag-selected { outline:2px solid #53a4e8; outline-offset:2px; background-color:rgba(63,128,195,.3) !important; color:#fff !important; }
-    .stash-av123-play { position:fixed; right:18px; bottom:64px; z-index:10000; margin:0; white-space:nowrap; box-shadow:0 4px 18px rgba(0,0,0,.35); }
-    html.${av123ScrollLockClass}, body.${av123ScrollLockClass} { overflow:hidden !important; overscroll-behavior:none; }
-    #${av123OverlayId} { position:fixed; inset:0; z-index:30000; display:flex; align-items:center; justify-content:center; padding:18px; overflow:hidden; background:rgba(0,0,0,.8); backdrop-filter:blur(3px); }
-    #${av123OverlayId} .stash-av123-dialog { width:min(1180px,96vw); max-height:92vh; overflow:hidden; border:1px solid #48535e; border-radius:10px; background:#11151a; box-shadow:0 20px 70px rgba(0,0,0,.8); display:flex; flex-direction:column; }
-    #${av123OverlayId} .stash-av123-dialog-head { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:7px 12px; background:#20262d; color:#eef2f5; }
-    #${av123OverlayId} .stash-av123-dialog-head strong { font-size:14px; }
-    #${av123OverlayId} .stash-av123-close { padding:6px 13px; border:1px solid #687583; border-radius:6px; background:#343d46; color:#fff; cursor:pointer; }
-    #${av123OverlayId} .stash-av123-close:hover { background:#46515c; }
-    #${av123OverlayId} .stash-av123-frame-host { flex:0 1 auto; width:100%; aspect-ratio:16/9; max-height:calc(92vh - 52px); overflow:hidden; background:#000; }
-    #${av123OverlayId} iframe { display:block; width:100%; height:100%; border:0; overflow:hidden; background:#000; }
-    #${av123NoFileId} { position:relative; display:block; width:100%; height:auto; min-height:0; aspect-ratio:16/9; padding:0; overflow:hidden; background:#050607; }
-    #${av123NoFileId} .stash-av123-cover { position:absolute; inset:0; display:block; width:100%; height:100%; object-fit:contain; }
-    #${av123NoFileId} .stash-av123-cover-shade { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:linear-gradient(transparent 45%,rgba(0,0,0,.48)); }
-    #${av123NoFileId} .stash-av123-cover-play { padding:15px 28px; border:2px solid rgba(255,255,255,.9); border-radius:999px; background:rgba(26,116,72,.94); color:#fff; font-size:18px; font-weight:600; white-space:nowrap; box-shadow:0 5px 24px rgba(0,0,0,.55); cursor:pointer; }
-    #${av123NoFileId} .stash-av123-cover-play:hover { background:rgba(32,145,90,.98); transform:scale(1.04); }
-    #${modalId} { position:fixed; inset:0; z-index:20000; background:rgba(0,0,0,.65); display:flex; align-items:center; justify-content:center; padding:20px; }
-    #${modalId} .stash-115-dialog { width:min(920px,96vw); max-height:88vh; overflow:hidden; background:#20252b; color:#eef2f5; border-radius:10px; box-shadow:0 16px 60px #000; display:flex; flex-direction:column; }
-    #${modalId} .stash-115-head { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid #3b424a; }
-    #${modalId} .stash-115-head h3 { margin:0; }
-    #${modalId} .stash-115-body { padding:14px 20px; overflow:auto; }
-    #${modalId} .stash-115-modes { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 12px; padding:10px 12px; border:1px solid #3d4650; border-radius:7px; background:rgba(15,18,21,.38); }
-    #${modalId} .stash-115-mode-label { margin-right:3px; color:#c6d0d9; font-weight:650; }
-    #${modalId} .stash-115-mode { padding:7px 13px; border:1px solid #596775; border-radius:6px; background:#303943; color:#e8edf2; font-weight:650; cursor:pointer; }
-    #${modalId} .stash-115-mode.active { border-color:#3f80c3; background:#245b8c; color:#fff; }
-    #${modalId} .stash-115-mode-note { color:#aeb9c3; font-size:12px; }
-    #${modalId} .stash-115-summary { line-height:1.8; margin-bottom:10px; }
-    #${modalId} .stash-115-status-filters { display:flex; flex-wrap:wrap; gap:6px; margin-top:5px; }
-    #${modalId} .stash-115-status-button { padding:4px 10px; border:1px solid #596775; border-radius:5px; background:#303943; color:#e8edf2; font-size:12px; font-weight:650; cursor:pointer; }
-    #${modalId} .stash-115-status-button.active { border-color:#3f80c3; background:#245b8c; color:#fff; }
-    #${modalId} .stash-115-status-button[data-status-filter="failed"].active { border-color:#c95c5c; background:#873b3b; }
-    #${modalId} .stash-115-canonical { color:#b9c4ce; font-size:12px; margin:-5px 0 10px; }
-    #${modalId} .stash-115-error { color:#ff9d9d; white-space:pre-wrap; }
-    #${modalId} .stash-115-source-tools { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:4px 0 10px; padding:7px 9px; border:1px solid #3d4650; border-radius:7px; background:rgba(21,26,31,.65); }
-    #${modalId} .stash-115-source-tools[hidden] { display:none !important; }
-    #${modalId} .stash-115-source-label { color:#b9c4ce; font-size:12px; margin-right:2px; }
-    #${modalId} .stash-115-source-button { padding:4px 10px; border:1px solid #596775; border-radius:5px; background:#303943; color:#e8edf2; font-size:12px; font-weight:650; cursor:pointer; }
-    #${modalId} .stash-115-source-button.active { border-color:#3f80c3; background:#245b8c; color:#fff; }
-    #${modalId} .stash-115-source-button:disabled { opacity:.35; cursor:not-allowed; }
-    #${modalId} .stash-115-source-count { margin-left:auto; color:#9eabb7; font-size:11.5px; }
-    #${modalId} .stash-115-items { max-height:42vh; overflow:auto; border-top:1px solid #3b424a; }
-    #${modalId} .stash-115-item { padding:8px 0; border-bottom:1px solid #343b43; font-size:13px; }
-    #${modalId} .stash-115-item a { word-break:break-all; }
-    #${modalId} .stash-115-magnets { padding:8px 0 0; color:#b9c4ce; }
-    #${modalId} .stash-115-candidate { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; margin:7px 0; padding:9px 10px; border:1px solid #3d4650; border-radius:7px; background:rgba(15,18,21,.45); }
-    #${modalId} .stash-115-candidate.selected { border-color:#3f80c3; background:rgba(36,91,140,.22); }
-    #${modalId} .stash-115-candidate input { margin-top:4px; }
-    #${modalId} .stash-115-candidate-body { min-width:0; }
-    #${modalId} .stash-115-candidate-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:#e7edf2; }
-    #${modalId} .stash-115-candidate-chip { padding:1px 6px; border-radius:4px; background:#303943; color:#d8e7f5; font-size:11px; white-space:nowrap; }
-    #${modalId} .stash-115-candidate-name { margin-top:5px; color:#d5dde4; line-height:1.45; word-break:break-word; }
-    #${modalId} .stash-115-candidate-magnet { display:block; margin-top:5px; color:#9fd0ff; font:11px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre-wrap; word-break:break-all; user-select:text; }
-    #${modalId} .stash-115-candidate-links { display:flex; flex-wrap:wrap; gap:10px; margin-top:5px; font-size:11px; }
-    #${modalId} .stash-115-selection-summary { margin:7px 0 2px; padding:5px 8px; border-left:3px solid #3f80c3; background:rgba(63,128,195,.1); color:#d9e8f6; }
-    #${modalId} .stash-115-m3u8 { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; margin:7px 0; padding:8px 10px; border:1px solid #3d4650; border-radius:7px; background:rgba(15,18,21,.45); color:#d5dde4; line-height:1.5; }
-    #${modalId} .stash-115-m3u8.selected { border-color:#3f80c3; background:rgba(36,91,140,.22); }
-    #${modalId} .stash-115-m3u8 input { margin-top:4px; }
-    #${modalId} .stash-115-progress { margin:6px 0; padding:6px 9px; border-left:3px solid #d39b32; background:rgba(211,155,50,.1); color:#f1d59c; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11.5px; line-height:1.5; }
-    #${modalId} .stash-115-output { margin-top:5px; color:#a8d9a5; font:11px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre-wrap; word-break:break-all; user-select:text; }
-    #${modalId} .stash-115-foot { display:flex; justify-content:flex-end; gap:10px; padding:14px 20px; border-top:1px solid #3b424a; }
-    #${modalId} .stash-115-controls { display:flex; flex-wrap:wrap; gap:8px; margin-right:auto; }
-    #${taskCenterNavId} > a { cursor:pointer; white-space:nowrap; }
-    #${taskCenterNavId} .stash-task-center-badge { display:inline-block; min-width:19px; margin-left:5px; padding:1px 5px; border-radius:10px; background:#43505c; color:#fff; font-size:11px; line-height:1.25; text-align:center; }
-    #${taskCenterNavId} .stash-task-center-badge.active { background:#286fa8; }
-    .${privacyModeHiddenClass} { display:none !important; }
-    .${privacyModeSlotClass} { display:inline-flex; align-items:center; }
-    .stash-privacy-mode-toggle { display:inline-flex; align-items:center; gap:7px; height:34px; margin:0; padding:0 4px; border:0; border-radius:5px; background:transparent; color:#e7edf2; cursor:pointer; box-shadow:none; }
-    .stash-privacy-mode-toggle:hover { background:transparent; color:#fff; }
-    .stash-privacy-mode-toggle:focus-visible { outline:2px solid #59a9e1; outline-offset:2px; }
-    .stash-privacy-mode-label { font-size:13px; line-height:1; white-space:nowrap; }
-    .stash-privacy-mode-switch { position:relative; display:inline-block; width:34px; height:18px; flex:0 0 34px; border-radius:999px; background:#56616c; box-shadow:inset 0 0 0 1px rgba(255,255,255,.16); transition:background .18s ease; }
-    .stash-privacy-mode-switch::after { content:''; position:absolute; left:2px; top:2px; width:14px; height:14px; border-radius:50%; background:#f2f5f8; box-shadow:0 1px 3px rgba(0,0,0,.45); transition:transform .18s ease; }
-    .stash-privacy-mode-toggle[aria-pressed="true"] { color:#b9dcff; }
-    .stash-privacy-mode-toggle[aria-pressed="true"] .stash-privacy-mode-switch { background:#2f85c6; }
-    .stash-privacy-mode-toggle[aria-pressed="true"] .stash-privacy-mode-switch::after { transform:translateX(16px); }
-    @media (prefers-reduced-motion:reduce) { .stash-privacy-mode-switch, .stash-privacy-mode-switch::after { transition:none; } }
-    html.stash-privacy-mode .card .thumbnail-section img,
-    html.stash-privacy-mode .card .thumbnail-section video,
-    html.stash-privacy-mode .card .thumbnail-section canvas { filter:blur(22px) saturate(.85); transform:scale(1.08); transform-origin:center; }
-    #${taskCenterModalId} { position:fixed; inset:0; z-index:10020; display:none; align-items:center; justify-content:center; padding:20px; background:rgba(0,0,0,.72); }
-    #${taskCenterModalId} .stash-task-center-dialog { display:flex; flex-direction:column; width:min(1120px,100%); max-height:92vh; overflow:hidden; border:1px solid #46515c; border-radius:10px; background:#20252b; color:#e7edf2; box-shadow:0 16px 50px rgba(0,0,0,.5); }
-    #${taskCenterModalId} .stash-task-center-head { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid #3b424a; flex-wrap:wrap; }
-    #${taskCenterModalId} .stash-task-center-tabs { display:inline-flex; gap:6px; margin-right:auto; padding:3px; border:1px solid rgba(132,172,210,.26); border-radius:9px; background:rgba(11,20,30,.55); }
-    #${taskCenterModalId} .stash-task-center-tab { padding:6px 13px; border:0; border-radius:7px; background:transparent; color:#b8c7d6; font-size:13.5px; font-weight:650; cursor:pointer; }
-    #${taskCenterModalId} .stash-task-center-tab.active { background:linear-gradient(180deg,#2d7dd2,#1e5da3); color:#fff; box-shadow:0 3px 10px rgba(31,106,186,.35); }
-    #${taskCenterModalId} .stash-settings-wrap { display:flex; flex-direction:column; gap:14px; }
-    #${taskCenterModalId} .stash-settings-banner { padding:10px 13px; border:1px solid rgba(110,175,240,.32); border-radius:9px; background:rgba(24,52,80,.42); color:#cfe6ff; font-size:12.5px; line-height:1.55; }
-    #${taskCenterModalId} .stash-settings-banner.warn { border-color:rgba(235,176,84,.48); background:rgba(78,52,18,.42); color:#ffe0a8; }
-    #${taskCenterModalId} .stash-settings-group { padding:14px 16px; border:1px solid rgba(126,160,192,.24); border-radius:11px; background:rgba(17,28,40,.72); }
-    #${taskCenterModalId} .stash-settings-group h4 { margin:0 0 11px; font-size:15px; color:#86cbff; display:flex; align-items:center; justify-content:space-between; gap:8px; }
-    #${taskCenterModalId} .stash-settings-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:11px 14px; align-items:start; }
-    #${taskCenterModalId} .stash-settings-field { display:flex; flex-direction:column; gap:5px; font-size:12.5px; color:#c8d6e3; }
-    #${taskCenterModalId} .stash-settings-field.full { grid-column:1 / -1; }
-    #${taskCenterModalId} .stash-settings-label-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-height:22px; }
-    #${taskCenterModalId} .stash-settings-field label { display:flex; align-items:center; gap:7px; font-weight:600; color:#dce7f2; margin:0; }
-    #${taskCenterModalId} .stash-settings-help-btn { flex:none; display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; margin:0; padding:0; border:1px solid rgba(114,184,248,.48); border-radius:50%; background:rgba(28,58,88,.75); color:#a3d6ff; font-size:11.5px; font-weight:800; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; line-height:1; cursor:pointer; user-select:none; transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .12s ease; }
-    #${taskCenterModalId} .stash-settings-help-btn:hover { border-color:#82c8ff; background:rgba(44,96,150,.92); color:#fff; box-shadow:0 0 10px rgba(82,172,255,.38); }
-    #${taskCenterModalId} .stash-settings-help-btn.is-open { border-color:#93d5ff; background:linear-gradient(180deg,#378fe8,#2166b4); color:#fff; box-shadow:0 0 0 2px rgba(92,173,250,.28),0 3px 10px rgba(27,102,184,.5); }
-    @media (pointer:coarse), (max-width:720px) { #${taskCenterModalId} .stash-settings-help-btn { width:22px; height:22px; font-size:12px; } }
-    .stash-settings-popover { position:fixed; z-index:10040; box-sizing:border-box; width:min(420px,calc(100vw - 24px)); max-height:min(420px,calc(100vh - 28px)); display:flex; flex-direction:column; overflow:visible; pointer-events:auto; }
-    .stash-settings-popover-inner { position:relative; z-index:1; display:flex; flex-direction:column; width:100%; max-height:inherit; min-height:0; overflow:hidden; border:1px solid rgba(112,184,248,.52); border-radius:12px; background:radial-gradient(320px 180px at 100% 0%,rgba(66,158,250,.18),transparent 70%),linear-gradient(165deg,rgba(21,36,53,.98),rgba(11,20,31,.99)); color:#dce8f5; font-size:12.5px; line-height:1.58; box-shadow:0 22px 56px rgba(0,0,0,.68),0 0 0 1px rgba(130,198,255,.12),inset 0 1px 0 rgba(255,255,255,.08); backdrop-filter:blur(14px); }
-    .stash-settings-popover-arrow { position:absolute; z-index:2; width:12px; height:12px; box-sizing:border-box; pointer-events:none; transform:translateX(-50%) rotate(45deg); }
-    .stash-settings-popover[data-placement="top"] .stash-settings-popover-arrow { bottom:-6px; background:#0c1521; border-right:1px solid rgba(112,184,248,.52); border-bottom:1px solid rgba(112,184,248,.52); }
-    .stash-settings-popover[data-placement="bottom"] .stash-settings-popover-arrow { top:-6px; background:#162739; border-left:1px solid rgba(112,184,248,.52); border-top:1px solid rgba(112,184,248,.52); }
-    .stash-settings-popover-head { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 13px 9px; border-bottom:1px solid rgba(126,168,208,.22); background:linear-gradient(90deg,rgba(56,132,214,.18),rgba(20,35,52,.22) 65%,transparent); }
-    .stash-settings-popover-title { min-width:0; color:#92d2ff; font-size:13px; font-weight:750; line-height:1.35; word-break:break-word; }
-    .stash-settings-popover-close { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; margin:0; padding:0; border:1px solid rgba(132,172,210,.32); border-radius:6px; background:rgba(32,50,70,.78); color:#cfe0f0; font-size:16px; font-weight:600; line-height:1; cursor:pointer; }
-    .stash-settings-popover-close:hover { border-color:#84c6ff; background:rgba(52,82,114,.92); color:#fff; }
-    .stash-settings-popover-body { flex:1 1 auto; min-height:0; padding:10px 13px 12px; overflow-y:auto; overscroll-behavior:contain; }
-    .stash-settings-popover-sec { margin-top:8px; }
-    .stash-settings-popover-sec:first-child { margin-top:0; }
-    .stash-settings-popover-sec-title { color:#a9d5ff; font-weight:700; margin-right:4px; }
-    .stash-settings-popover-sec-text { white-space:pre-line; word-break:break-word; color:#d8e6f3; }
-    .stash-settings-popover-sec.is-risk { margin-top:9px; padding:8px 10px; border:1px solid rgba(238,174,76,.5); border-left:3px solid #f0ad4e; border-radius:8px; background:rgba(78,48,14,.44); color:#ffe4b3; }
-    .stash-settings-popover-sec.is-risk .stash-settings-popover-sec-title { color:#ffcc7a; }
-    .stash-settings-popover-sec.is-risk .stash-settings-popover-sec-text { color:#ffe4b3; }
-    .stash-settings-help-examples { display:flex; flex-direction:column; gap:5px; margin-top:6px; }
-    .stash-settings-help-example { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:5px 8px; border:1px solid rgba(124,168,210,.25); border-radius:7px; background:rgba(6,12,20,.76); }
-    .stash-settings-help-ex-tag { flex:none; padding:1px 6px; border-radius:4px; background:rgba(52,104,158,.38); color:#bce0ff; font-size:11px; font-weight:650; }
-    .stash-settings-help-ex-code { flex:1 1 auto; min-width:120px; color:#f0f7ff; font:11.5px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; word-break:break-all; user-select:all; }
-    .stash-settings-help-copy { flex:none; margin-left:auto; padding:2px 9px; border:1px solid rgba(114,176,238,.4); border-radius:5px; background:#1c344d; color:#dff0ff; font-size:11px; font-weight:650; cursor:pointer; }
-    .stash-settings-help-copy:hover { border-color:#82c6ff; background:#264769; color:#fff; }
-    .stash-settings-help-copy.copied { border-color:rgba(80,196,140,.65); background:rgba(34,112,74,.6); color:#c4f8dc; }
-    #${taskCenterModalId} .stash-settings-field input[type="text"], #${taskCenterModalId} .stash-settings-field input[type="password"], #${taskCenterModalId} .stash-settings-field input[type="number"], #${taskCenterModalId} .stash-settings-field select, #${taskCenterModalId} .stash-settings-field textarea { width:100%; box-sizing:border-box; padding:7px 10px; border:1px solid rgba(132,168,204,.32); border-radius:7px; background:#0e1722; color:#eef4fa; font-size:13px; }
-    #${taskCenterModalId} .stash-settings-field textarea { min-height:58px; resize:vertical; font-family:monospace; }
-    #${taskCenterModalId} .stash-settings-hint { color:#93a6b8; font-size:11.5px; line-height:1.45; }
-    #${taskCenterModalId} .stash-settings-secret-row { display:flex; gap:8px; align-items:center; }
-    #${taskCenterModalId} .stash-settings-secret-badge { flex:none; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:650; }
-    #${taskCenterModalId} .stash-settings-secret-badge.ok { background:rgba(46,160,98,.25); border:1px solid rgba(72,199,130,.45); color:#9ef0c0; }
-    #${taskCenterModalId} .stash-settings-secret-badge.empty { background:rgba(130,145,160,.2); border:1px solid rgba(150,165,180,.32); color:#b7c4d0; }
-    #${taskCenterModalId} .stash-settings-preview { margin-top:8px; padding:9px 11px; border:1px dashed rgba(114,174,235,.38); border-radius:8px; background:rgba(10,18,27,.68); font-size:12px; line-height:1.6; color:#cde2f7; font-family:monospace; word-break:break-all; }
-    #${taskCenterModalId} .stash-settings-actions { display:flex; flex-wrap:wrap; align-items:center; gap:9px; margin-top:10px; }
-    #${taskCenterModalId} .stash-settings-btn { padding:7px 13px; border:1px solid rgba(122,174,226,.42); border-radius:7px; background:#20364d; color:#eaf3fc; font-size:12.5px; font-weight:650; cursor:pointer; }
-    #${taskCenterModalId} .stash-settings-btn.primary { border-color:#5ca8f8; background:linear-gradient(180deg,#3385de,#2366b2); color:#fff; padding:9px 20px; font-size:13.5px; }
-    #${taskCenterModalId} .stash-settings-btn:disabled { opacity:.55; cursor:not-allowed; }
-    #${taskCenterModalId} .stash-settings-test-out { margin-top:8px; padding:9px 11px; border-radius:8px; background:rgba(9,15,22,.78); border:1px solid rgba(126,160,192,.25); font-size:12px; line-height:1.55; white-space:pre-wrap; word-break:break-word; color:#d7e5f2; }
-    #${taskCenterModalId} .stash-settings-test-out.ok { border-color:rgba(72,199,130,.5); color:#b7f5d0; }
-    #${taskCenterModalId} .stash-settings-test-out.fail { border-color:rgba(240,108,108,.55); color:#ffb8b4; }
-    #${pluginSettingsShortcutId} { margin:12px 0; padding:12px 15px; border:1px solid rgba(105,167,242,.4); border-radius:10px; background:linear-gradient(145deg,rgba(26,44,64,.92),rgba(16,28,42,.94)); display:flex; align-items:center; justify-content:space-between; gap:12px; color:#e6eff8; }
-    @media (max-width:720px) { #${taskCenterModalId} .stash-settings-grid { grid-template-columns:minmax(0,1fr); } }
-    #${taskCenterModalId} .stash-task-center-head h3 { margin:0 auto 0 0; font-size:19px; }
-    #${taskCenterModalId} .stash-task-center-head button { padding:6px 11px; border:1px solid #596775; border-radius:5px; background:#303943; color:#e8edf2; cursor:pointer; }
-    #${taskCenterModalId} .stash-task-center-body { padding:16px 18px; overflow:auto; }
-    #${taskCenterModalId} .stash-task-center-error { color:#ffaaa5; }
-    #${taskCenterModalId} .stash-task-center-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:16px; }
-    #${taskCenterModalId} .stash-task-center-card { padding:11px 13px; border:1px solid #3d4650; border-radius:7px; background:#272e35; }
-    #${taskCenterModalId} .stash-task-center-card span { display:block; color:#9eabb7; font-size:12px; }
-    #${taskCenterModalId} .stash-task-center-card strong { display:block; margin-top:4px; font-size:22px; }
-    #${taskCenterModalId} .stash-task-center-section { margin-top:16px; }
-    #${taskCenterModalId} .stash-task-center-section h4 { margin:0 0 9px; font-size:16px; }
-    #${taskCenterModalId} .stash-task-center-meta { margin:5px 0; color:#b9c4ce; font-size:12.5px; line-height:1.55; }
-    #${taskCenterModalId} .stash-task-center-progress { height:9px; margin:10px 0; overflow:hidden; border-radius:5px; background:#39434d; }
-    #${taskCenterModalId} .stash-task-center-progress > div { height:100%; border-radius:5px; background:#3f80c3; transition:width .25s; }
-    #${taskCenterModalId} .stash-task-center-row { padding:10px 0; border-top:1px solid #39414a; }
-    #${taskCenterModalId} .stash-task-center-row-head { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
-    #${taskCenterModalId} .stash-task-center-row-head a { color:#9fd0ff; text-decoration:none; }
-    #${taskCenterModalId} .stash-task-center-actions { display:flex; align-items:center; gap:5px; margin-left:6px; }
-    #${taskCenterModalId} .stash-task-center-action { padding:3px 8px; border:1px solid #596775; border-radius:4px; background:#303943; color:#e8edf2; font-size:11.5px; cursor:pointer; }
-    #${taskCenterModalId} .stash-task-center-action:hover:not(:disabled) { border-color:#7da7d0; background:#384654; }
-    #${taskCenterModalId} .stash-task-center-action[data-task-action="cancel"] { border-color:#8c4c48; color:#ffd0cc; }
-    #${taskCenterModalId} .stash-task-center-action:disabled { opacity:.4; cursor:not-allowed; }
-    #${taskCenterModalId} .stash-task-center-status { padding:2px 7px; border-radius:4px; background:#43505c; color:#fff; font-size:11px; }
-    #${taskCenterModalId} .stash-task-center-status[data-tone="active"] { background:#286fa8; }
-    #${taskCenterModalId} .stash-task-center-status[data-tone="success"] { background:#34752a; }
-    #${taskCenterModalId} .stash-task-center-status[data-tone="failed"] { background:#9b3f3b; }
-    #${taskCenterModalId} .stash-task-center-status[data-tone="waiting"] { background:#8b682b; }
-    #${taskCenterModalId} .stash-task-center-time { margin-left:auto; color:#8f9ca8; font-size:11.5px; }
-    #${taskCenterModalId} .stash-task-center-empty { padding:12px 0; color:#9eabb7; }
-    @media (max-width:700px) { #${taskCenterModalId} { padding:8px; } #${taskCenterModalId} .stash-task-center-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } #${taskCenterModalId} .stash-task-center-time { width:100%; margin-left:0; } }
-  `;
-  document.head.appendChild(style);
-  const themeStyle = document.createElement('style');
-  themeStyle.dataset.stash115Theme = 'obsidian';
-  themeStyle.textContent = `
-    :root {
-      --s115-bg:#0a0f15;
-      --s115-bg-soft:#0f1721;
-      --s115-panel:rgba(17,26,37,.88);
-      --s115-panel-solid:#111a25;
-      --s115-panel-raised:#172331;
-      --s115-border:rgba(126,160,192,.18);
-      --s115-border-strong:rgba(126,176,225,.36);
-      --s115-text:#f2f6fa;
-      --s115-muted:#9aacbe;
-      --s115-accent:#67b7ff;
-      --s115-accent-strong:#2782e3;
-      --s115-success:#50c48c;
-      --s115-warning:#e6ad52;
-      --s115-danger:#ef6b6b;
-      --s115-radius:12px;
-      --s115-shadow:0 18px 48px rgba(0,0,0,.34),0 1px 0 rgba(255,255,255,.045) inset;
-    }
-    html { color-scheme:dark; background:var(--s115-bg); }
-    body {
-      background:
-        radial-gradient(1100px 560px at 8% -8%,rgba(50,124,206,.18),transparent 62%),
-        radial-gradient(900px 520px at 96% 0%,rgba(34,148,148,.12),transparent 58%),
-        linear-gradient(180deg,#0d141d 0%,#0a0f15 46%,#090d12 100%);
-      background-attachment:fixed;
-      color:var(--s115-text);
-      letter-spacing:.005em;
-    }
-    ::selection { background:rgba(78,156,242,.42); color:#fff; }
-    * { scrollbar-width:thin; scrollbar-color:#34485d transparent; }
-    ::-webkit-scrollbar { width:10px; height:10px; }
-    ::-webkit-scrollbar-thumb { background:#2c4054; border:2px solid transparent; border-radius:999px; background-clip:padding-box; }
-    ::-webkit-scrollbar-thumb:hover { background:#3d5872; border:2px solid transparent; background-clip:padding-box; }
-    :where(a,button,input,select,textarea,[tabindex]):focus-visible { outline:2px solid rgba(103,183,255,.85); outline-offset:2px; }
-    a { color:#8fc8ff; }
-    a:hover { color:#c4e2ff; }
-
-    .top-nav.navbar { background:rgba(8,13,20,.86) !important; border-bottom:1px solid var(--s115-border); box-shadow:0 10px 34px rgba(0,0,0,.32); backdrop-filter:blur(18px) saturate(145%); }
-    .top-nav .navbar-brand { opacity:.96; filter:drop-shadow(0 3px 12px rgba(72,151,235,.28)); }
-    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn { background:transparent; color:#aebfd0; border:1px solid transparent; border-radius:10px; transition:color .16s ease,background-color .16s ease,border-color .16s ease,box-shadow .16s ease; }
-    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn:hover { color:#f5f9fd; background:rgba(118,161,205,.11); border-color:rgba(135,178,220,.15); }
-    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn.active { color:#fff; background:linear-gradient(180deg,rgba(67,145,230,.34),rgba(38,102,184,.28)); border-color:rgba(112,180,255,.38); box-shadow:0 5px 18px rgba(26,95,174,.22),inset 0 1px 0 rgba(255,255,255,.08); }
-    .top-nav .nav-utility, .top-nav .nav-link { color:#aebfd0; }
-    .top-nav .nav-utility > .btn, .top-nav .nav-utility.btn { background:transparent; color:#aebfd0; border-color:transparent; border-radius:9px; }
-    .top-nav .nav-utility > .btn:hover, .top-nav .nav-utility.btn:hover { color:#fff; background:rgba(118,161,205,.12); }
-    .top-nav .navbar-buttons .btn:not(.minimal) { background:linear-gradient(180deg,#4398f3,#2778d5); border-color:#6fb4fb; color:#fff; box-shadow:0 6px 18px rgba(32,102,190,.28); }
-
-    .card:not(.grid-card) { background:linear-gradient(180deg,rgba(22,33,46,.94),rgba(14,22,32,.96)); border:1px solid var(--s115-border); border-radius:var(--s115-radius); box-shadow:var(--s115-shadow); color:var(--s115-text); }
-    .scene-card.card, .performer-card.card, .movie-card.card, .studio-card.card, .tag-card.card, .gallery-card.card, .image-card.card { background:linear-gradient(180deg,#182432 0%,#111a25 100%); border-radius:12px; box-shadow:0 0 0 1px rgba(126,164,201,.2),0 12px 30px rgba(0,0,0,.28); transition:transform .18s ease,box-shadow .18s ease; }
-    .scene-card.card > .thumbnail-section, .performer-card.card > .thumbnail-section, .movie-card.card > .thumbnail-section, .studio-card.card > .thumbnail-section, .tag-card.card > .thumbnail-section, .gallery-card.card > .thumbnail-section, .image-card.card > .thumbnail-section { background:#0a0f15; box-shadow:inset 0 -1px 0 rgba(132,166,198,.16); }
-    .scene-card .card-section, .performer-card .card-section, .movie-card .card-section, .studio-card .card-section, .tag-card .card-section, .gallery-card .card-section, .image-card .card-section { background:linear-gradient(180deg,rgba(20,31,44,.48),rgba(11,17,24,.3)); }
-    .card-section-title { color:#f5f9fd; letter-spacing:.01em; text-shadow:0 1px 10px rgba(0,0,0,.2); }
-    .scene-card__date { color:#7fbfff; }
-    .scene-card__description { color:#9badbe; }
-    .scene-card .studio-overlay a { color:#dcecff; text-shadow:0 1px 5px rgba(0,0,0,.8); }
-    .scene-card .card-popovers, .performer-card .card-popovers { color:#9aacbe; }
-    @media (hover:hover) {
-      .scene-card.card:hover, .performer-card.card:hover, .movie-card.card:hover, .studio-card.card:hover, .tag-card.card:hover, .gallery-card.card:hover, .image-card.card:hover { transform:translateY(-3px); box-shadow:0 0 0 1px rgba(107,175,244,.5),0 18px 38px rgba(0,0,0,.42); }
-    }
-
-    .btn:not(.minimal) { border-radius:8px; transition:transform .14s ease,background-color .14s ease,border-color .14s ease,box-shadow .14s ease; }
-    .btn:not(.minimal):active { transform:translateY(1px); }
-    .btn.btn-primary:not(.minimal):not(.stash-115-batch-primary):not(.stash-115-batch-scope-button) { background:linear-gradient(180deg,#4295ee,#2674ce); border-color:#63aef8; color:#fff; box-shadow:0 6px 18px rgba(27,94,173,.26); }
-    .btn.btn-primary:not(.minimal):not(.stash-115-batch-primary):not(.stash-115-batch-scope-button):hover { background:linear-gradient(180deg,#55a5fa,#3183df); border-color:#87c3ff; }
-    .btn.btn-secondary:not(.minimal) { background:linear-gradient(180deg,#26374a,#1b2938); border-color:rgba(130,164,198,.28); color:#e5eef7; box-shadow:0 3px 10px rgba(0,0,0,.18); }
-    .btn.btn-secondary:not(.minimal):hover { background:linear-gradient(180deg,#30465d,#223448); border-color:rgba(142,190,238,.5); color:#fff; }
-    .btn.btn-danger:not(.minimal) { background:linear-gradient(180deg,#bd4f55,#933b42); border-color:#dd7277; color:#fff; }
-    .minimal.btn-primary, .minimal.btn-secondary { background:transparent; border-color:transparent; color:#aebfd0; }
-    .minimal.btn-primary:hover, .minimal.btn-secondary:hover { color:#fff; background:rgba(118,161,205,.12); }
-    .form-control, .clearable-text-field, .react-select__control { background:rgba(10,16,23,.72); border:1px solid rgba(130,164,198,.24); border-radius:8px; color:var(--s115-text); box-shadow:inset 0 1px 2px rgba(0,0,0,.24); }
-    .form-control::placeholder { color:#718598; }
-    .form-control:focus, .clearable-text-field:focus { background:rgba(12,20,29,.9); border-color:rgba(103,183,255,.72); color:#fff; box-shadow:0 0 0 3px rgba(61,146,235,.16); }
-    .dropdown-menu { background:rgba(15,24,35,.98); border:1px solid var(--s115-border-strong); border-radius:10px; box-shadow:0 18px 46px rgba(0,0,0,.48); }
-    .dropdown-item { color:#c8d6e3; }
-    .dropdown-item:hover, .dropdown-item:focus { background:rgba(89,151,216,.16); color:#fff; }
-    .nav-tabs { border-bottom-color:var(--s115-border); gap:4px; }
-    .nav-tabs .nav-link { color:#91a4b8; border:1px solid transparent; border-radius:8px 8px 0 0; }
-    .nav-tabs .nav-link:hover { color:#eaf3fc; background:rgba(111,156,202,.08); }
-    .nav-tabs .nav-link.active { color:#fff; background:rgba(28,43,60,.86); border-color:var(--s115-border) var(--s115-border) transparent; }
-    .modal-content { background:linear-gradient(180deg,#192635,#101923); border:1px solid var(--s115-border-strong); border-radius:16px; box-shadow:0 24px 70px rgba(0,0,0,.58); color:var(--s115-text); }
-    .modal-header, .modal-footer { border-color:var(--s115-border); }
-    .modal-backdrop.show { opacity:.72; }
-
-    .sidebar { background:linear-gradient(180deg,rgba(14,23,34,.97),rgba(9,15,22,.98)); border-right:1px solid var(--s115-border); box-shadow:14px 0 38px rgba(0,0,0,.28); }
-    .sidebar-section { border-color:rgba(126,160,192,.13); }
-    .filtered-list-toolbar { border-radius:12px; }
-    .filtered-list-toolbar .btn-secondary, .filtered-list-toolbar .btn-primary:not(.minimal) { border-radius:8px; }
-    .pagination .btn { border-radius:8px; }
-    .pagination-footer-container { color:var(--s115-muted); }
-
-    #${categoryBoardsId} { background:linear-gradient(135deg,rgba(24,38,54,.92),rgba(13,23,34,.94)); border-color:var(--s115-border); border-radius:12px; box-shadow:0 10px 28px rgba(0,0,0,.2),inset 0 1px 0 rgba(255,255,255,.04); }
-    #${categoryBoardsId} .stash-category-board-link { background:rgba(82,119,156,.11); border-color:rgba(126,164,201,.24); border-radius:999px; color:#c7d6e5; transition:.15s ease; }
-    #${categoryBoardsId} .stash-category-board-link:hover { background:rgba(95,146,201,.2); border-color:rgba(120,184,247,.52); }
-    #${categoryBoardsId} .stash-category-board-link.active { background:linear-gradient(180deg,rgba(53,132,218,.88),rgba(35,99,176,.9)); border-color:#6eb7ff; color:#fff; box-shadow:0 5px 16px rgba(27,95,174,.28); }
-    .${tagToggleId} { background:rgba(31,46,62,.9); border-color:var(--s115-border-strong); border-radius:9px; color:#dce7f1; }
-    .${tagToggleId}:hover { background:rgba(43,67,91,.95); border-color:rgba(124,190,255,.55); color:#fff; }
-    #${tagBarId} { background:linear-gradient(135deg,rgba(18,45,68,.96),rgba(14,32,49,.97)); border-color:rgba(91,161,236,.58); border-radius:12px; box-shadow:0 14px 34px rgba(0,0,0,.32); }
-    #${tagBarId} button { background:rgba(48,82,114,.82); border-color:rgba(111,181,247,.42); border-radius:8px; }
-
-    .scene-tabs > div:first-child, .detail-header .detail-container { background:linear-gradient(180deg,rgba(21,33,47,.86),rgba(12,20,30,.9)); border:1px solid var(--s115-border); border-radius:14px; box-shadow:var(--s115-shadow); }
-    .scene-tabs > div:first-child { border-radius:14px 14px 10px 10px; }
-    .scene-tabs .tab-content { background:rgba(13,21,31,.68); border:1px solid var(--s115-border); border-radius:12px; box-shadow:0 12px 32px rgba(0,0,0,.22); padding:14px 16px 28px; }
-    .scene-header { color:#f6f9fc; letter-spacing:.025em; text-shadow:0 2px 14px rgba(67,145,230,.22); }
-    .studio-name, .performer-name { color:#e7f1fb; }
-    .scene-subheader, .detail-item-title { color:#8fa5ba; }
-    .scene-toolbar .btn, .scene-toolbar-group .btn { border-radius:8px; }
-    .scene-player-container .video-wrapper, .scene-player-container .VideoPlayer { border-radius:14px; box-shadow:0 20px 50px rgba(0,0,0,.42); }
-    .detail-header-image img { border-radius:14px; box-shadow:0 16px 36px rgba(0,0,0,.36); }
-    .detail-item { background:rgba(116,154,191,.08); border:1px solid rgba(126,160,192,.13); border-radius:9px; }
-    .detail-body { background:rgba(10,17,25,.34); border:1px solid var(--s115-border); border-radius:14px; }
-
-    .stash-115-batch-dock { border-color:rgba(116,170,224,.38); border-radius:14px; background:linear-gradient(180deg,rgba(22,34,48,.97),rgba(10,17,25,.98)); box-shadow:0 20px 52px rgba(0,0,0,.52),inset 0 1px 0 rgba(255,255,255,.06); }
-    .stash-115-batch-dock-summary { background:rgba(86,122,158,.18); border-color:rgba(137,175,211,.28); }
-    .stash-115-page-selection .btn { background:linear-gradient(180deg,#2b3d51,#1e2d3e); border-color:rgba(133,168,202,.34); }
-    .stash-115-batch-dock .stash-115-batch-primary { border-color:#77bcff; background:linear-gradient(180deg,#499df6,#2878d4); box-shadow:0 8px 20px rgba(32,103,191,.36); }
-    .stash-115-batch-dock .stash-115-batch-scope-button { background:rgba(91,63,31,.68); border-color:rgba(230,169,77,.78); }
-    #${modalId} { background:rgba(2,6,10,.78); backdrop-filter:blur(7px); }
-    #${modalId} .stash-115-dialog { background:linear-gradient(180deg,#182635,#0f1823); border:1px solid var(--s115-border-strong); border-radius:16px; box-shadow:0 24px 72px rgba(0,0,0,.62); }
-    #${modalId} .stash-115-head, #${modalId} .stash-115-foot { border-color:var(--s115-border); }
-    #${modalId} .stash-115-modes, #${modalId} .stash-115-source-tools { background:rgba(8,14,21,.5); border-color:var(--s115-border); border-radius:10px; }
-    #${modalId} .stash-115-item, #${modalId} .stash-115-items { border-color:rgba(126,160,192,.14); }
-    #${modalId} .stash-115-candidate, #${modalId} .stash-115-m3u8 { background:rgba(8,14,21,.48); border-color:rgba(126,160,192,.2); border-radius:9px; }
-    #${modalId} .stash-115-candidate.selected, #${modalId} .stash-115-m3u8.selected { background:rgba(39,112,191,.22); border-color:#5ea9f5; }
-    #${modalId} .stash-115-mode, #${modalId} .stash-115-status-button, #${modalId} .stash-115-source-button { background:#203044; border-color:rgba(130,168,204,.3); border-radius:7px; }
-    #${modalId} .stash-115-mode.active, #${modalId} .stash-115-status-button.active, #${modalId} .stash-115-source-button.active { background:linear-gradient(180deg,#337fcf,#245fa7); border-color:#6eb5fb; }
-    #${modalId} .stash-115-progress { background:rgba(230,173,82,.12); }
-    #${av123OverlayId} { background:rgba(2,6,10,.84); backdrop-filter:blur(7px); }
-    #${av123OverlayId} .stash-av123-dialog { background:#0b1118; border-color:var(--s115-border-strong); border-radius:16px; }
-    #${av123OverlayId} .stash-av123-dialog-head { background:linear-gradient(180deg,#1b2938,#121d29); border-bottom:1px solid var(--s115-border); }
-    #${av123OverlayId} .stash-av123-close { background:#223448; border-color:rgba(136,174,211,.34); border-radius:8px; }
-    #${taskCenterModalId} { background:rgba(2,6,10,.78); backdrop-filter:blur(7px); }
-    #${taskCenterModalId} .stash-task-center-dialog { background:linear-gradient(180deg,#182635,#0f1823); border:1px solid var(--s115-border-strong); border-radius:16px; box-shadow:0 24px 72px rgba(0,0,0,.62); }
-    #${taskCenterModalId} .stash-task-center-head, #${taskCenterModalId} .stash-task-center-row { border-color:var(--s115-border); }
-    #${taskCenterModalId} .stash-task-center-head button, #${taskCenterModalId} .stash-task-center-action { background:#223249; border-color:rgba(132,172,210,.32); border-radius:7px; }
-    #${taskCenterModalId} .stash-task-center-card { background:linear-gradient(180deg,rgba(33,50,68,.92),rgba(21,34,49,.94)); border-color:var(--s115-border); border-radius:10px; }
-    #${taskCenterModalId} .stash-task-center-progress { background:#26384b; }
-    #${taskCenterModalId} .stash-task-center-progress > div { background:linear-gradient(90deg,#2f83df,#69bcff); }
-    .stash-jhs-statuses { gap:8px; }
-    .stash-jhs-status-button { background:#223349; border-color:rgba(131,167,201,.3); border-radius:9px; transition:.15s ease; }
-    .stash-jhs-status-button:hover { background:#2a405a; border-color:rgba(131,189,247,.6); transform:translateY(-1px); }
-
-    :root { --s115-cyan:#5ce6d3; --s115-violet:#8d80ff; }
-    body {
-      background-image:
-        radial-gradient(980px 620px at 14% 2%,rgba(39,112,228,.29),transparent 63%),
-        radial-gradient(820px 560px at 90% -2%,rgba(104,68,229,.23),transparent 60%),
-        radial-gradient(920px 580px at 58% 104%,rgba(25,181,167,.17),transparent 62%),
-        linear-gradient(155deg,#0d1724 0%,#090f18 46%,#080b12 100%);
-      background-size:125% 125%,120% 120%,125% 125%,100% 100%;
-      background-position:0% 0%,100% 0%,50% 100%,0 0;
-      animation:s115-aurora 24s ease-in-out infinite alternate;
-    }
-    .top-nav.navbar { box-shadow:0 12px 40px rgba(0,0,0,.46),0 1px 0 rgba(112,195,255,.08); }
-    .top-nav.navbar::after { content:''; position:absolute; left:0; right:0; bottom:-1px; height:1px; pointer-events:none; background:linear-gradient(90deg,transparent 2%,rgba(77,174,255,.5) 28%,rgba(91,235,215,.7) 50%,rgba(135,124,255,.46) 72%,transparent 98%); }
-    .top-nav .navbar-collapse.bg-dark { background:transparent !important; background-color:transparent !important; }
-    .top-nav .navbar-brand { filter:drop-shadow(0 0 16px rgba(79,169,255,.36)); }
-    .top-nav .navbar-brand > a { display:inline-flex; text-decoration:none; }
-    .top-nav .navbar-brand .brand-link { position:relative; display:inline-flex !important; align-items:center; justify-content:center; gap:8px; min-height:38px; margin:0; padding:0 14px !important; overflow:hidden; border:1px solid rgba(112,202,255,.52) !important; border-radius:12px !important; background:radial-gradient(circle at 18% 0%,rgba(121,231,255,.2),transparent 44%),linear-gradient(135deg,rgba(35,107,201,.5),rgba(18,39,64,.94) 55%,rgba(82,62,167,.34)) !important; color:#f6fbff !important; font-size:14px; font-weight:800; letter-spacing:.035em; line-height:1; white-space:nowrap; box-shadow:0 1px 0 rgba(255,255,255,.22) inset,0 7px 22px rgba(28,112,210,.3),0 0 20px rgba(65,179,233,.14) !important; transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease; }
-    .top-nav .navbar-brand .brand-link::before { content:''; flex:none; width:8px; height:8px; border-radius:2px; transform:rotate(45deg); background:linear-gradient(135deg,#7defff,#7d8cff); box-shadow:0 0 10px rgba(91,231,255,.95),0 0 18px rgba(123,130,255,.55); }
-    @media (hover:hover) {
-      .top-nav .navbar-brand .brand-link:hover { transform:translateY(-1px); border-color:rgba(137,229,255,.88) !important; color:#fff !important; box-shadow:0 1px 0 rgba(255,255,255,.28) inset,0 9px 26px rgba(30,125,229,.42),0 0 28px rgba(74,190,242,.24) !important; }
-    }
-    .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn.active { background:linear-gradient(135deg,rgba(43,125,220,.54),rgba(47,170,203,.3)); border-color:rgba(111,202,255,.7); box-shadow:0 0 0 1px rgba(103,193,255,.16),0 5px 24px rgba(38,134,239,.42),0 0 26px rgba(74,171,255,.22),inset 0 1px 0 rgba(255,255,255,.16); animation:s115-nav-glow 4.6s ease-in-out infinite; }
-    .top-nav .navbar-buttons .btn:not(.minimal) { background:linear-gradient(135deg,#3288e8,#34b7de 56%,#2a78d6); box-shadow:0 7px 24px rgba(33,127,236,.44),0 0 22px rgba(55,191,226,.2),inset 0 1px 0 rgba(255,255,255,.28); }
-
-    .scene-card.card, .performer-card.card, .movie-card.card, .studio-card.card, .tag-card.card, .gallery-card.card, .image-card.card { position:relative; isolation:isolate; background:linear-gradient(145deg,#1c2d41 0%,#131f2e 56%,#0e1722 100%); box-shadow:0 0 0 1px rgba(112,176,232,.34),0 14px 34px rgba(0,0,0,.4),0 0 22px rgba(48,139,230,.08); transition:transform .2s ease,box-shadow .24s ease; }
-    .scene-card.card::after, .performer-card.card::after, .movie-card.card::after, .studio-card.card::after, .tag-card.card::after, .gallery-card.card::after, .image-card.card::after { content:''; position:absolute; inset:0; z-index:3; border-radius:inherit; pointer-events:none; background:linear-gradient(135deg,rgba(112,207,255,.28),transparent 28%,transparent 67%,rgba(80,232,209,.16)); mix-blend-mode:screen; opacity:.16; transition:opacity .22s ease; }
-    .scene-card .card-section, .performer-card .card-section, .movie-card .card-section, .studio-card .card-section, .tag-card .card-section, .gallery-card .card-section, .image-card .card-section { background:linear-gradient(180deg,rgba(20,34,50,.62),rgba(9,16,24,.5)); }
-    .scene-card .studio-overlay { top:10px; right:10px; height:auto; max-width:min(62%,210px); background:transparent; }
-    .scene-card .studio-overlay a { display:block; max-width:100%; padding:0; overflow:hidden; border:0; border-radius:0; background:transparent; backdrop-filter:none; color:#eef7ff; font-size:12px; font-weight:800; line-height:1.25; letter-spacing:.01em; text-align:right; text-overflow:ellipsis; white-space:nowrap; text-shadow:0 1px 3px rgba(0,0,0,.96),0 0 14px rgba(0,0,0,.78); transition:color .15s ease,text-shadow .15s ease; }
-    @media (hover:hover) {
-      .scene-card.card:hover, .performer-card.card:hover, .movie-card.card:hover, .studio-card.card:hover, .tag-card.card:hover, .gallery-card.card:hover, .image-card.card:hover { transform:translateY(-5px); box-shadow:0 0 0 1px rgba(105,198,255,.68),0 0 34px rgba(46,145,246,.24),0 24px 52px rgba(0,0,0,.5); }
-      .scene-card.card:hover::after, .performer-card.card:hover::after, .movie-card.card:hover::after, .studio-card.card:hover::after, .tag-card.card:hover::after, .gallery-card.card:hover::after, .image-card.card:hover::after { opacity:.92; }
-    }
-
-    .btn:not(.minimal) { transition:transform .14s ease,background-position .28s ease,background-color .14s ease,border-color .14s ease,box-shadow .18s ease,filter .18s ease; }
-    .btn.btn-primary:not(.minimal):not(.stash-115-batch-primary):not(.stash-115-batch-scope-button) { background:linear-gradient(135deg,#2e7fe0 0%,#42b7ec 50%,#2e7fe0 100%); background-size:200% 100%; box-shadow:0 7px 22px rgba(33,128,238,.38),inset 0 1px 0 rgba(255,255,255,.28); }
-    .btn.btn-primary:not(.minimal):not(.stash-115-batch-primary):not(.stash-115-batch-scope-button):hover { background-position:100% 0; box-shadow:0 9px 28px rgba(38,139,247,.5),0 0 24px rgba(72,190,241,.2),inset 0 1px 0 rgba(255,255,255,.34); }
-    .form-control:focus, .clearable-text-field:focus { box-shadow:0 0 0 3px rgba(65,154,250,.22),0 0 22px rgba(65,154,250,.17); }
-    .dropdown-menu { background:linear-gradient(180deg,rgba(20,32,47,.99),rgba(12,20,30,.99)); box-shadow:0 22px 56px rgba(0,0,0,.6),0 0 32px rgba(49,138,230,.12); }
-    .sidebar { background:radial-gradient(260px 240px at 0% 0%,rgba(46,127,222,.15),transparent 72%),linear-gradient(180deg,rgba(14,24,37,.98),rgba(8,13,20,.99)); box-shadow:16px 0 42px rgba(0,0,0,.38),inset -1px 0 0 rgba(105,184,255,.08); }
-    .filtered-list-toolbar { box-sizing:border-box; padding:7px 10px; border:1px solid rgba(128,174,222,.2); background:linear-gradient(135deg,rgba(19,32,48,.9),rgba(10,17,27,.88)); box-shadow:0 12px 30px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.04); backdrop-filter:blur(12px); }
-    .pagination .btn { box-shadow:0 4px 14px rgba(0,0,0,.22); }
-
-    #${categoryBoardsId} { background:radial-gradient(420px 180px at 0% 0%,rgba(66,163,246,.14),transparent 68%),linear-gradient(135deg,rgba(22,37,54,.94),rgba(11,20,31,.96)); box-shadow:0 14px 36px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.06); }
-    #${categoryBoardsId} .stash-category-board-link.active { background:linear-gradient(135deg,#2c7fe0,#28a9cb 62%,#5b78e4); border-color:rgba(137,219,255,.86); box-shadow:0 7px 22px rgba(32,126,224,.45),0 0 24px rgba(68,190,231,.24),inset 0 1px 0 rgba(255,255,255,.26); }
-    #${tagBarId} { background:radial-gradient(400px 180px at 0% 0%,rgba(80,207,193,.16),transparent 70%),linear-gradient(135deg,rgba(18,48,72,.97),rgba(12,29,45,.98)); box-shadow:0 16px 40px rgba(0,0,0,.42),0 0 34px rgba(44,150,186,.13); }
-
-    .scene-tabs > div:first-child, .detail-header .detail-container { background:radial-gradient(420px 250px at 100% 0%,rgba(71,168,255,.22),transparent 66%),radial-gradient(360px 240px at 0% 100%,rgba(83,83,220,.14),transparent 68%),linear-gradient(145deg,rgba(22,36,53,.94),rgba(11,19,29,.96)); box-shadow:0 0 0 1px rgba(105,181,246,.22),0 20px 52px rgba(0,0,0,.4),0 0 42px rgba(44,138,232,.14),inset 0 1px 0 rgba(255,255,255,.09); }
-    .scene-tabs .tab-content { background:radial-gradient(300px 200px at 100% 0%,rgba(68,153,244,.09),transparent 70%),rgba(12,20,30,.76); box-shadow:0 16px 40px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.04); }
-    .scene-header { color:#f8fbff; text-shadow:0 0 20px rgba(78,174,255,.48),0 2px 14px rgba(0,0,0,.48); }
-    .scene-player-container .video-wrapper, .scene-player-container .VideoPlayer { box-shadow:0 0 0 1px rgba(107,193,255,.28),0 0 58px rgba(40,135,235,.2),0 26px 62px rgba(0,0,0,.58); }
-    .detail-header-image img { box-shadow:0 0 0 1px rgba(111,191,255,.28),0 0 42px rgba(45,133,228,.16),0 20px 44px rgba(0,0,0,.48); }
-    .detail-body { background:radial-gradient(420px 260px at 100% 0%,rgba(65,151,242,.08),transparent 68%),rgba(9,16,25,.48); box-shadow:0 18px 44px rgba(0,0,0,.26); }
-    .tab-pane.active .setting-section { margin:0 0 16px; padding:18px 18px 10px; border:1px solid rgba(127,172,218,.2); border-radius:14px; background:radial-gradient(380px 220px at 100% 0%,rgba(66,158,250,.11),transparent 68%),linear-gradient(145deg,rgba(20,34,50,.88),rgba(11,19,29,.92)); box-shadow:0 14px 34px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.05); }
-    .tab-pane.active .setting-section > h1 { margin:0 0 16px; padding-left:12px; border-left:3px solid #62bdff; color:#f5faff; font-size:20px; letter-spacing:.02em; text-shadow:0 0 18px rgba(75,175,255,.38); }
-
-    .stash-115-batch-dock { --dock-accent:rgba(66,151,255,.34); --dock-line:linear-gradient(90deg,transparent,#5bb8ff 24%,#61ead4 56%,#8985ff 78%,transparent); box-shadow:0 22px 58px rgba(0,0,0,.62),0 0 34px var(--dock-accent),inset 0 1px 0 rgba(255,255,255,.08); }
-    .stash-115-batch-dock::before { content:''; position:absolute; top:0; left:14px; right:14px; height:2px; border-radius:999px; pointer-events:none; background:var(--dock-line); background-size:220% 100%; animation:s115-flow 5.5s linear infinite; }
-    .stash-115-filter-batch-dock { --dock-accent:rgba(57,213,194,.28); --dock-line:linear-gradient(90deg,transparent,#46d9c5 24%,#5db8ff 62%,transparent); }
-    .stash-115-selection-batch-dock { --dock-accent:rgba(58,148,255,.38); }
-    .stash-115-batch-dock-summary.has-selection { box-shadow:0 0 16px rgba(67,169,255,.28); }
-    .stash-115-batch-dock .stash-115-batch-primary { background:linear-gradient(135deg,#2475d8,#3aaee8 55%,#3478e1); box-shadow:0 10px 26px rgba(28,115,224,.48),0 0 24px rgba(59,186,234,.22),inset 0 1px 0 rgba(255,255,255,.28); }
-    .stash-115-batch-dock .stash-115-batch-scope-button { box-shadow:0 8px 22px rgba(142,92,27,.28),inset 0 1px 0 rgba(255,239,197,.12); }
-
-    #${modalId} .stash-115-dialog, #${av123OverlayId} .stash-av123-dialog, #${taskCenterModalId} .stash-task-center-dialog { position:relative; overflow:hidden; background:radial-gradient(480px 260px at 100% 0%,rgba(66,158,250,.18),transparent 68%),linear-gradient(160deg,#192b3f,#0d1621 56%,#0a1119); box-shadow:0 28px 86px rgba(0,0,0,.72),0 0 72px rgba(39,132,231,.17),inset 0 1px 0 rgba(255,255,255,.08); }
-    #${modalId} .stash-115-dialog::before, #${av123OverlayId} .stash-av123-dialog::before, #${taskCenterModalId} .stash-task-center-dialog::before { content:''; position:absolute; top:0; left:0; right:0; height:2px; z-index:2; pointer-events:none; background:linear-gradient(90deg,transparent,#5ebaff 24%,#67ead6 54%,#8d84ff 78%,transparent); background-size:220% 100%; animation:s115-flow 6s linear infinite; }
-    #${modalId} .stash-115-head, #${taskCenterModalId} .stash-task-center-head, #${av123OverlayId} .stash-av123-dialog-head { background:linear-gradient(90deg,rgba(61,137,220,.16),rgba(22,38,55,.18) 55%,transparent); }
-    #${taskCenterModalId} .stash-task-center-card { background:linear-gradient(145deg,rgba(37,59,82,.96),rgba(18,32,48,.96)); box-shadow:0 10px 26px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.06); }
-    #${taskCenterModalId} .stash-task-center-card strong { color:#7fc9ff; text-shadow:0 0 18px rgba(77,175,255,.34); }
-    #${taskCenterModalId} .stash-task-center-progress > div { box-shadow:0 0 16px rgba(75,186,255,.58); }
-    #${taskCenterModalId} .stash-task-center-status { box-shadow:0 3px 12px rgba(0,0,0,.22); }
-    .stash-jhs-status-button.active { filter:saturate(1.12); }
-    .stash-jhs-status-button[data-status="hasDown"].active { box-shadow:0 6px 18px rgba(73,196,112,.32),0 0 18px rgba(73,196,112,.2); }
-    .stash-jhs-status-button[data-status="hasWatch"].active { box-shadow:0 6px 18px rgba(224,174,53,.34),0 0 18px rgba(224,174,53,.2); }
-    .stash-jhs-status-button[data-status="filter"].active { box-shadow:0 6px 18px rgba(226,75,75,.34),0 0 18px rgba(226,75,75,.2); }
-    .stash-jhs-status-button[data-status="favorite"].active { box-shadow:0 6px 18px rgba(56,172,218,.34),0 0 18px rgba(56,172,218,.2); }
-    .stash-jhs-status-button[data-status="hasFail"].active { box-shadow:0 6px 18px rgba(143,153,164,.28); }
-
-    @keyframes s115-aurora {
-      0% { background-position:0% 0%,100% 0%,50% 100%,0 0; }
-      100% { background-position:20% 8%,78% 10%,42% 90%,0 0; }
-    }
-    @keyframes s115-flow { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
-    @keyframes s115-nav-glow { 0%,100% { box-shadow:0 0 0 1px rgba(103,193,255,.16),0 5px 24px rgba(38,134,239,.38),0 0 22px rgba(74,171,255,.18),inset 0 1px 0 rgba(255,255,255,.16); } 50% { box-shadow:0 0 0 1px rgba(116,207,255,.26),0 7px 28px rgba(38,134,239,.48),0 0 30px rgba(74,181,255,.28),inset 0 1px 0 rgba(255,255,255,.2); } }
-    @media (prefers-reduced-motion:reduce) { body, .top-nav .navbar-nav:not(.navbar-buttons) > .nav-link > a.btn.active, .stash-115-batch-dock::before, #${modalId} .stash-115-dialog::before, #${av123OverlayId} .stash-av123-dialog::before, #${taskCenterModalId} .stash-task-center-dialog::before { animation:none; } .top-nav .navbar-brand .brand-link, .scene-card.card, .performer-card.card, .movie-card.card, .studio-card.card, .tag-card.card, .gallery-card.card, .image-card.card { transition:none; } }
-
-    @media (max-width:700px) {
-      .top-nav .navbar-brand { margin-right:4px; }
-      .top-nav .navbar-brand .brand-link { gap:6px; min-height:34px; padding:0 11px !important; border-radius:10px !important; font-size:13px; letter-spacing:.02em; }
-      .top-nav .navbar-brand .brand-link::before { width:7px; height:7px; }
-      .scene-card .studio-overlay { top:8px; right:8px; max-width:min(68%,190px); }
-      .scene-card .studio-overlay a { font-size:11px; line-height:1.2; }
-      .scene-tabs > div:first-child, .detail-header .detail-container, .detail-body { border-radius:11px; }
-      .scene-tabs .tab-content { padding:12px 12px 24px; border-radius:10px; }
-      #${modalId} .stash-115-dialog, #${taskCenterModalId} .stash-task-center-dialog, #${av123OverlayId} .stash-av123-dialog { border-radius:12px; }
-      .filtered-list-toolbar { padding:5px 6px; border-radius:10px; }
-      .stash-115-batch-dock::before { left:10px; right:10px; }
-    }
-    @media (max-width:1199.98px) {
-      .top-nav .navbar-collapse.bg-dark.show, .top-nav .navbar-collapse.bg-dark.collapsing { margin:8px; padding:8px; border:1px solid rgba(113,183,243,.3) !important; border-radius:14px !important; background:radial-gradient(420px 180px at 8% 0%,rgba(65,165,245,.14),transparent 68%),linear-gradient(145deg,rgba(17,30,44,.99),rgba(9,15,23,.99)) !important; box-shadow:0 20px 54px rgba(0,0,0,.54),inset 0 1px 0 rgba(255,255,255,.06); }
-    }
-  `;
-  document.head.appendChild(themeStyle);
+    return payload;
+  }
 
   function sceneInfo() {
     const match = window.location.pathname.match(/^\/scenes\/(\d+)(?:\/|$)/);
     if (!match) return null;
-    let anchor = null;
     for (const anchor of document.querySelectorAll('a[href*="javdb.com/v/"]')) {
       try {
         const url = new URL(anchor.href);
         if ((url.hostname === 'javdb.com' || url.hostname === 'www.javdb.com') && /^\/v\/[A-Za-z0-9]+$/.test(url.pathname)) {
-          const heading = anchor.closest('h1') || document.querySelector('main h1') || document.querySelector('h1');
+          const heading = anchor.closest('h1') || document.querySelector('main h1') || document.querySelector('.scene-header') || document.querySelector('h1');
           return { id: match[1], anchor, heading };
         }
-      } catch (_) { /* Ignore malformed third-party links. */ }
+      } catch (_) {}
     }
-    const heading = document.querySelector('main h1') || document.querySelector('h1');
-    return { id: match[1], anchor, heading };
+    const heading = document.querySelector('main h1') || document.querySelector('.scene-header') || document.querySelector('h1');
+    return { id: match[1], anchor: null, heading };
   }
 
   function categoryInfo() {
@@ -644,6 +854,22 @@
   }
 
   function isSceneList() { return /^\/scenes\/?$/.test(window.location.pathname); }
+  function isPerformerList() { return /^\/performers\/?$/.test(window.location.pathname); }
+
+  function normalizeInitialDateSort() {
+    const path = window.location.pathname;
+    if (!/^\/(?:scenes|performers|studios|tags|groups)(?:\/\d+)?\/?$/.test(path)) return;
+    const url = new URL(window.location.href);
+    const sortBy = url.searchParams.get('sortby') || url.searchParams.get('qsort');
+    const sortDir = url.searchParams.get('sortdir') || url.searchParams.get('qsortdir');
+    if (sortBy !== 'date' || sortDir !== 'asc') return;
+    if (url.searchParams.has('qsort')) url.searchParams.set('qsortdir', 'desc');
+    else {
+      url.searchParams.set('sortby', 'date');
+      url.searchParams.set('sortdir', 'desc');
+    }
+    window.location.replace(url.pathname + url.search + url.hash);
+  }
 
   function sceneListReturnLocation() {
     return window.location.pathname + window.location.search + window.location.hash;
@@ -668,7 +894,7 @@
         sceneId: detailMatch[1],
         scrollY: Math.max(0, Math.round(window.scrollY || document.documentElement.scrollTop || 0)),
       }));
-    } catch (_) { /* Scroll restoration is optional when storage is unavailable. */ }
+    } catch (_) {}
   }
 
   function scheduleSceneListReturnRestore() {
@@ -689,7 +915,7 @@
       userEvents.forEach(type => window.removeEventListener(type, onUserInteraction, true));
       if (stopSceneListReturnRestore === finish) stopSceneListReturnRestore = null;
       if (clearStored) {
-        try { sessionStorage.removeItem(sceneListReturnStorageKey); } catch (_) { /* Ignore storage failures. */ }
+        try { sessionStorage.removeItem(sceneListReturnStorageKey); } catch (_) {}
       }
     };
     const onUserInteraction = () => finish(true);
@@ -792,7 +1018,16 @@
     }
     scheduleInstall();
   }
-  function isPerformerList() { return /^\/performers\/?$/.test(window.location.pathname); }
+
+  function clearPageSelection() {
+    const count = sceneSelectionCheckboxes().length;
+    for (let index = 0; index < count; index += 1) {
+      const entry = sceneSelectionCheckboxes()[index];
+      if (!entry) break;
+      if (entry.checkbox.checked) entry.checkbox.click();
+    }
+    scheduleInstall();
+  }
 
   function buildFavoriteScenesCriterion() {
     const favId = String(shortcutTagIds['收藏'] || '').trim();
@@ -860,7 +1095,7 @@
       }
     }))
       .then(() => { scheduleInstall(); })
-      .catch(() => { /* Keep existing boards usable on transient network errors. */ })
+      .catch(() => {})
       .finally(() => { shortcutTagsGqlPending = null; });
   }
 
@@ -879,153 +1114,6 @@
       + '&sortby=name&sortdir=asc';
   }
 
-  function selectableTag(anchor) {
-    if (!anchor || anchor.closest(`#${tagBarId}, #${tagToggleId}, nav, [role="navigation"]`)) return null;
-    let url;
-    try { url = new URL(anchor.getAttribute('href'), window.location.href); } catch (_) { return null; }
-    if (url.origin !== window.location.origin) return null;
-    const match = url.pathname.match(/^\/tags\/(\d+)\/?$/);
-    let id = match ? match[1] : '';
-    let criterionLabel = '';
-    if (!id && /^\/scenes\/?$/.test(url.pathname)) {
-      for (const key of ['c', 'qfc']) {
-        const raw = url.searchParams.get(key);
-        if (!raw) continue;
-        try {
-          const criterion = JSON.parse(raw.replace(/\(/g, '{').replace(/\)/g, '}'));
-          const items = criterion && criterion.type === 'tags' && criterion.value && criterion.value.items;
-          if (!Array.isArray(items) || items.length !== 1 || !/^\d+$/.test(String(items[0].id))) continue;
-          id = String(items[0].id);
-          criterionLabel = String(items[0].label || '').trim();
-          break;
-        } catch (_) { /* Ignore other Stash filter links. */ }
-      }
-    }
-    const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim() || criterionLabel;
-    if (!id || !label || label === '标签') return null;
-    return { id, label };
-  }
-
-  function tagSearchUrl() {
-    const criterion = {
-      type: 'tags', modifier: 'INCLUDES_ALL',
-      value: { items: [...selectedTags.values()], excluded: [] },
-    };
-    return `/scenes?c=${encodeURIComponent(encodedCriterion({ criterion }))}&sortby=date&sortdir=desc`;
-  }
-
-  function ensureTagSelectionBar() {
-    let bar = document.getElementById(tagBarId);
-    if (bar) return bar;
-    bar = document.createElement('div');
-    bar.id = tagBarId;
-    bar.innerHTML = `
-      <span class="stash-tag-multi-count">已选 0 个标签</span>
-      <span class="stash-tag-multi-labels"></span>
-      <button type="button" data-search disabled>匹配全部标签</button>
-      <button type="button" data-clear disabled>清空</button>`;
-    bar.querySelector('[data-search]').addEventListener('click', () => {
-      if (selectedTags.size) window.location.href = tagSearchUrl();
-    });
-    bar.querySelector('[data-clear]').addEventListener('click', () => {
-      selectedTags.clear();
-      renderTagSelection();
-    });
-    return bar;
-  }
-
-  function renderTagSelection() {
-    const toggle = document.getElementById(tagToggleId);
-    const bar = document.getElementById(tagBarId);
-    if (toggle) {
-      toggle.textContent = tagSelectionMode ? '退出标签多选' : '多选标签';
-      toggle.classList.toggle('active', tagSelectionMode);
-      toggle.setAttribute('aria-pressed', tagSelectionMode ? 'true' : 'false');
-    }
-    if (bar) {
-      bar.hidden = !tagSelectionMode;
-      bar.querySelector('.stash-tag-multi-count').textContent = `已选 ${selectedTags.size} 个标签`;
-      bar.querySelector('.stash-tag-multi-labels').textContent = [...selectedTags.values()]
-        .map(tag => tag.label).join('、');
-      bar.querySelector('[data-search]').disabled = selectedTags.size === 0;
-      bar.querySelector('[data-clear]').disabled = selectedTags.size === 0;
-    }
-    document.querySelectorAll('a[href]').forEach(anchor => {
-      const tag = tagSelectionMode ? selectableTag(anchor) : null;
-      anchor.classList.toggle('stash-tag-selectable', Boolean(tag));
-      anchor.classList.toggle('stash-tag-selected', Boolean(tag && selectedTags.has(tag.id)));
-      if (tag) anchor.setAttribute('aria-pressed', selectedTags.has(tag.id) ? 'true' : 'false');
-      else anchor.removeAttribute('aria-pressed');
-    });
-  }
-
-  function installTagMultiSelect(scene) {
-    const toggle = document.getElementById(tagToggleId);
-    const bar = document.getElementById(tagBarId);
-    if (!scene) {
-      if (toggle) toggle.remove();
-      if (bar) bar.remove();
-      tagSelectionMode = false;
-      tagSelectionSceneId = '';
-      selectedTags.clear();
-      return;
-    }
-    if (tagSelectionSceneId !== scene.id) {
-      tagSelectionSceneId = scene.id;
-      tagSelectionMode = false;
-      selectedTags.clear();
-    }
-    let button = toggle || document.createElement('button');
-    button.id = tagToggleId;
-    button.type = 'button';
-    button.className = `${tagToggleId} stash-115-inline`;
-    button.title = '开启后点击详情页标签可多选，并按全部标签搜索影片';
-    button.onclick = () => {
-      tagSelectionMode = !tagSelectionMode;
-      renderTagSelection();
-    };
-    const selectionBar = ensureTagSelectionBar();
-    if (scene.heading) {
-      if (button.parentElement !== scene.heading) scene.heading.appendChild(button);
-      if (selectionBar.previousElementSibling !== scene.heading) {
-        scene.heading.insertAdjacentElement('afterend', selectionBar);
-      }
-    } else {
-      button.classList.add('stash-115-scene-fallback');
-      if (!button.isConnected) document.body.appendChild(button);
-      if (!selectionBar.isConnected) document.body.appendChild(selectionBar);
-    }
-    renderTagSelection();
-  }
-
-  document.addEventListener('click', event => {
-    if (!tagSelectionMode || !/^\/scenes\/\d+(?:\/|$)/.test(window.location.pathname)) return;
-    const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
-    const tag = selectableTag(anchor);
-    if (!tag) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    if (selectedTags.has(tag.id)) selectedTags.delete(tag.id);
-    else selectedTags.set(tag.id, tag);
-    renderTagSelection();
-  }, true);
-
-  function normalizeInitialDateSort() {
-    const path = window.location.pathname;
-    if (!/^\/(?:scenes|performers|studios|tags|groups)(?:\/\d+)?\/?$/.test(path)) return;
-    const url = new URL(window.location.href);
-    const sortBy = url.searchParams.get('sortby') || url.searchParams.get('qsort');
-    const sortDir = url.searchParams.get('sortdir') || url.searchParams.get('qsortdir');
-    if (sortBy !== 'date' || sortDir !== 'asc') return;
-    if (url.searchParams.has('qsort')) url.searchParams.set('qsortdir', 'desc');
-    else {
-      url.searchParams.set('sortby', 'date');
-      url.searchParams.set('sortdir', 'desc');
-    }
-    window.location.replace(url.pathname + url.search + url.hash);
-  }
-
   function installCategoryBoards() {
     const old = document.getElementById(categoryBoardsId);
     const scenes = isSceneList();
@@ -1039,7 +1127,8 @@
     if (uiBootstrapLoaded && Object.values(shortcutTagIds).some(v => !v)) {
       resolveShortcutTagsViaGraphql();
     }
-    const nav = old || document.createElement('nav');
+    const nav = old || markOwnUi(document.createElement('nav'));
+    markOwnUi(nav);
     const tagSig = Object.entries(shortcutTagIds).map(([k, v]) => `${k}:${v}`).join('|');
     const signature = `${window.location.pathname}${window.location.search}#${tagSig}`;
     if (old && old.dataset.signature === signature && list.previousElementSibling === old) return;
@@ -1048,35 +1137,45 @@
     nav.dataset.signature = signature;
     const current = new URLSearchParams(window.location.search).get('c') || '';
     nav.replaceChildren();
-    const label = document.createElement('span');
-    label.className = 'stash-category-board-label';
-    label.textContent = scenes ? '影片分类' : '收藏';
-    nav.appendChild(label);
-    const boards = scenes ? buildSceneBoards() : [];
-    boards.forEach(board => {
-      const link = document.createElement('a');
-      const active = board.criterion ? current === encodedCriterion(board) : !current;
-      link.className = 'stash-category-board-link' + (active ? ' active' : '');
-      link.href = sceneBoardUrl(board);
-      link.textContent = board.label;
-      if (active) link.setAttribute('aria-current', 'page');
-      nav.appendChild(link);
-    });
+
+    if (scenes) {
+      const sceneGroup = taskCenterElement('div', 's115-board-group');
+      sceneGroup.appendChild(taskCenterElement('span', 'stash-category-board-label', '影片分类'));
+      buildSceneBoards().forEach(board => {
+        const link = document.createElement('a');
+        const active = board.criterion ? current === encodedCriterion(board) : !current;
+        link.className = 'stash-category-board-link' + (active ? ' active' : '');
+        link.href = sceneBoardUrl(board);
+        link.textContent = board.label;
+        if (active) link.setAttribute('aria-current', 'page');
+        sceneGroup.appendChild(link);
+      });
+      nav.appendChild(sceneGroup);
+      nav.appendChild(taskCenterElement('span', 's115-board-divider'));
+    }
+
+    const entityGroup = taskCenterElement('div', 's115-board-group');
+    if (performers) {
+      entityGroup.appendChild(taskCenterElement('span', 'stash-category-board-label', '收藏导航'));
+    }
     const favoritePerformers = document.createElement('a');
     const favoritePerformersActive = performers && current === encodedCriterion({ criterion: favoritePerformersCriterion });
     favoritePerformers.className = 'stash-category-board-link' + (favoritePerformersActive ? ' active' : '');
     favoritePerformers.href = favoritePerformersUrl();
     favoritePerformers.textContent = '收藏演员';
     if (favoritePerformersActive) favoritePerformers.setAttribute('aria-current', 'page');
-    nav.appendChild(favoritePerformers);
+    entityGroup.appendChild(favoritePerformers);
+
     const favScenesCrit = buildFavoriteScenesCriterion();
     if (performers && favScenesCrit) {
       const favoriteScenes = document.createElement('a');
       favoriteScenes.className = 'stash-category-board-link';
       favoriteScenes.href = sceneBoardUrl({ criterion: favScenesCrit });
       favoriteScenes.textContent = '收藏影片';
-      nav.appendChild(favoriteScenes);
+      entityGroup.appendChild(favoriteScenes);
     }
+    nav.appendChild(entityGroup);
+
     if (list.previousElementSibling !== nav) list.insertAdjacentElement('beforebegin', nav);
   }
 
@@ -1111,246 +1210,6 @@
     return fallback;
   }
 
-  function storageKey(kind, id, mode = '115') {
-    const base = `stash115.job.${kind}.${id}`;
-    return mode === 'm3u8' ? `${base}.m3u8` : base;
-  }
-
-  function ensureModal() {
-    let modal = document.getElementById(modalId);
-    if (modal) return modal;
-    modal = document.createElement('div');
-    modal.id = modalId;
-    modal.innerHTML = `
-      <div class="stash-115-dialog">
-        <div class="stash-115-head"><h3>转存到 115</h3><button type="button" class="btn btn-secondary" data-close>关闭</button></div>
-        <div class="stash-115-body">
-          <div class="stash-115-modes" role="group" aria-label="处理方式">
-            <span class="stash-115-mode-label">处理方式</span>
-            <button type="button" class="stash-115-mode" data-mode="115">115 磁力转存</button>
-            <button type="button" class="stash-115-mode" data-mode="m3u8">抓取 M3U8 备用</button>
-            <span class="stash-115-mode-note">M3U8 模式只下载到指定目录，不自动刮削。</span>
-          </div>
-          <div class="stash-115-summary">正在创建任务…</div>
-          <div class="stash-115-filter"></div>
-          <div class="stash-115-canonical"></div>
-          <div class="stash-115-source-tools" role="group" aria-label="磁链来源筛选" hidden>
-            <span class="stash-115-source-label">磁链来源</span>
-            <button type="button" class="stash-115-source-button" data-source-filter="all">全部</button>
-            <button type="button" class="stash-115-source-button" data-source-filter="sukebei">Sukebei</button>
-            <button type="button" class="stash-115-source-button" data-source-filter="u9a9">U9A9</button>
-            <span class="stash-115-source-count"></span>
-          </div>
-          <div class="stash-115-error"></div>
-          <div class="stash-115-items"></div>
-        </div>
-        <div class="stash-115-foot">
-          <div class="stash-115-controls">
-            <button type="button" class="btn btn-secondary" data-pause disabled>暂停</button>
-            <button type="button" class="btn btn-secondary" data-resume disabled>继续</button>
-            <button type="button" class="btn btn-secondary" data-retry disabled>重试失败</button>
-            <button type="button" class="btn btn-warning" data-cancel disabled>取消</button>
-          </div>
-          <button type="button" class="btn btn-secondary" data-new>重新扫描</button>
-          <button type="button" class="btn btn-danger" data-apply disabled>直接转存到 115</button>
-        </div>
-      </div>`;
-    document.body.appendChild(modal);
-    modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => {
-      modal.style.display = 'none';
-    }));
-    modal.querySelector('[data-new]').addEventListener('click', () => {
-      const info = modal._jobInfo;
-      if (!info) return;
-      localStorage.removeItem(storageKey(info.kind, info.id, info.mode || '115'));
-      activeJobId = '';
-      createJob(info.kind, info.id, info.extra, info.mode || '115');
-    });
-    modal.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
-      const info = modal._jobInfo;
-      const mode = button.dataset.mode;
-      if (!info || mode === (info.mode || '115')) return;
-      if (pollTimer) window.clearTimeout(pollTimer);
-      activeJobId = '';
-      createJob(info.kind, info.id, info.extra, mode);
-    }));
-    modal.querySelectorAll('[data-source-filter]').forEach(button => button.addEventListener('click', () => {
-      modal._sourceFilter = button.dataset.sourceFilter || 'all';
-      if (modal._currentJob) renderJob(modal._currentJob);
-    }));
-    modal.querySelector('[data-apply]').addEventListener('click', applyJob);
-    ['pause', 'resume', 'cancel', 'retry'].forEach(action => {
-      modal.querySelector(`[data-${action}]`).addEventListener('click', () => controlJob(action));
-    });
-    return modal;
-  }
-
-  async function fetchJson(path, options = {}) {
-    const response = await fetch(apiBase + path, {
-      ...options,
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    });
-    let payload = {};
-    try { payload = await response.json(); } catch (_) { /* HTTP error below. */ }
-    if (!response.ok) {
-      const error = new Error(payload.error || `请求失败 HTTP ${response.status}`);
-      error.status = response.status;
-      throw error;
-    }
-    return payload;
-  }
-
-  function closeAv123Playback() {
-    const overlay = document.getElementById(av123OverlayId);
-    if (overlay) {
-      const frame = overlay.querySelector('iframe');
-      if (frame) frame.src = 'about:blank';
-      overlay.remove();
-    }
-    document.documentElement.classList.remove(av123ScrollLockClass);
-    document.body.classList.remove(av123ScrollLockClass);
-    if (av123EscapeHandler) {
-      document.removeEventListener('keydown', av123EscapeHandler);
-      av123EscapeHandler = null;
-    }
-  }
-
-  function openAv123Playback(sceneId, western = false) {
-    closeAv123Playback();
-    const overlay = document.createElement('div');
-    overlay.id = av123OverlayId;
-    overlay.dataset.sceneId = String(sceneId);
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', western ? '欧美在线播放' : '123av 在线播放');
-
-    const dialog = document.createElement('div');
-    dialog.className = 'stash-av123-dialog';
-    const head = document.createElement('div');
-    head.className = 'stash-av123-dialog-head';
-    const title = document.createElement('strong');
-    title.textContent = western ? '欧美在线播放' : '在线播放';
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'stash-av123-close';
-    close.textContent = '关闭播放';
-    close.addEventListener('click', closeAv123Playback);
-    head.appendChild(title);
-    head.appendChild(close);
-
-    const host = document.createElement('div');
-    host.className = 'stash-av123-frame-host';
-    const frame = document.createElement('iframe');
-    frame.title = '在线播放';
-    frame.src = `${apiBase}/av123/player/${encodeURIComponent(sceneId)}?embed=1${western ? '&western=1' : ''}`;
-    frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
-    frame.allowFullscreen = true;
-    frame.referrerPolicy = 'no-referrer';
-    frame.setAttribute('scrolling', 'no');
-    host.appendChild(frame);
-    dialog.appendChild(head);
-    dialog.appendChild(host);
-    overlay.appendChild(dialog);
-    overlay.addEventListener('click', event => {
-      if (event.target === overlay) closeAv123Playback();
-    });
-    av123EscapeHandler = event => {
-      if (event.key === 'Escape') closeAv123Playback();
-    };
-    document.addEventListener('keydown', av123EscapeHandler);
-    document.documentElement.classList.add(av123ScrollLockClass);
-    document.body.classList.add(av123ScrollLockClass);
-    document.body.appendChild(overlay);
-    close.focus();
-  }
-
-  function resetAv123NoFile() {
-    const panel = document.getElementById(av123NoFileId);
-    if (!panel) return;
-    panel.removeAttribute('id');
-    delete panel.dataset.sceneId;
-    panel.replaceChildren(document.createTextNode('This scene has no file.'));
-  }
-
-  function installAv123NoFile(panel, scene, coverUrl, western = false) {
-    panel.id = av123NoFileId;
-    panel.dataset.sceneId = scene.id;
-    const cover = document.createElement('img');
-    cover.className = 'stash-av123-cover';
-    cover.src = coverUrl;
-    cover.alt = `${scene.title || '影片'}封面`;
-    const shade = document.createElement('div');
-    shade.className = 'stash-av123-cover-shade';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'stash-av123-cover-play';
-    button.textContent = '播放';
-    button.title = western
-      ? '在详情页内播放；欧美来源 PornMz / FXPornHD'
-      : '在详情页内播放；123av 与 MissAV 均由浏览器直连';
-    button.addEventListener('click', () => openAv123Playback(scene.id, western));
-    shade.appendChild(button);
-    panel.replaceChildren(cover, shade);
-  }
-
-  async function installAv123Playback() {
-    const scene = sceneInfo();
-    const old = document.getElementById(av123ButtonId);
-    const oldNoFile = document.getElementById(av123NoFileId);
-    const oldOverlay = document.getElementById(av123OverlayId);
-    if (oldOverlay && (!scene || oldOverlay.dataset.sceneId !== scene.id)) closeAv123Playback();
-    if (!scene) {
-      av123RequestSerial += 1;
-      if (old) old.remove();
-      resetAv123NoFile();
-      return;
-    }
-    const noFile = document.querySelector('.scene-player-no-file');
-    if ((oldNoFile && oldNoFile === noFile && oldNoFile.dataset.sceneId === scene.id)
-        || (!noFile && old && old.dataset.sceneId === scene.id)) return;
-    if (old) old.remove();
-    if (oldNoFile) resetAv123NoFile();
-    const serial = ++av123RequestSerial;
-    try {
-      const response = await fetch('/graphql', {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: 'query($id:ID!){findScene(id:$id){title code tags{name} urls paths{screenshot} stash_ids{endpoint stash_id}}}',
-          variables: { id: scene.id },
-        }),
-      });
-      const payload = await response.json();
-      const data = payload.data && payload.data.findScene;
-      if (!data || serial !== av123RequestSerial || !sceneInfo() || sceneInfo().id !== scene.id) return;
-      const hasSource = (data.stash_ids || []).some(value => /^https?:\/\/123av\.com\/?$/i.test(value.endpoint || ''))
-        || (data.urls || []).some(value => /^https?:\/\/(?:www\.)?123av\.com\/cn\/v\//i.test(value));
-      const tags = new Set((data.tags || []).map(tag => String(tag.name || '')));
-      const japanese = ['有码', '无码', 'FC2', '动漫'].some(tag => tags.has(tag))
-        || /\b(?:FC2|HEYZO|MUSUME|PACO|CARIBBEANCOM|10MUSUME|1PONDO)\b/i.test(data.code || '');
-      const western = (data.stash_ids || []).some(value => /stashdb\.org/i.test(value.endpoint || ''));
-      const westernMode = western && !japanese && !hasSource;
-      if (westernMode && !uiFeatures.western_playback_enabled) return;
-      if (!hasSource && !japanese && !westernMode) return;
-      if (noFile && noFile.isConnected && data.paths && data.paths.screenshot) {
-        installAv123NoFile(noFile, { id: scene.id, title: data.title }, data.paths.screenshot, westernMode);
-        return;
-      }
-      if (document.getElementById(av123ButtonId)) return;
-      const button = document.createElement('button');
-      button.id = av123ButtonId;
-      button.dataset.sceneId = scene.id;
-      button.type = 'button';
-      button.className = 'btn btn-success stash-av123-play';
-      button.textContent = westernMode ? '欧美在线' : '在线播放';
-      button.title = westernMode
-        ? '在详情页内播放；欧美来源 PornMz / FXPornHD'
-        : '在详情页内播放；123av 与 MissAV 均由浏览器直连';
-      button.addEventListener('click', () => openAv123Playback(scene.id, westernMode));
-      document.body.appendChild(button);
-    } catch (_) { /* The existing Stash detail page remains usable. */ }
-  }
-
   function restoreLibrarySceneIds() {
     if (librarySceneIds) return librarySceneIds;
     try {
@@ -1359,14 +1218,14 @@
         librarySceneIds = new Set(cached.ids.map(value => String(value)));
         librarySceneIdsFetchedAt = cached.fetchedAt;
       }
-    } catch (_) { /* A disabled or full localStorage only disables the cache. */ }
+    } catch (_) {}
     return librarySceneIds;
   }
 
   function saveLibrarySceneIds(ids, fetchedAt) {
     try {
       localStorage.setItem(libraryBadgeCacheKey, JSON.stringify({ fetchedAt, ids: Array.from(ids) }));
-    } catch (_) { /* The in-memory cache remains usable. */ }
+    } catch (_) {}
   }
 
   function restoreJhsStatuses() {
@@ -1379,9 +1238,10 @@
           if (marker && jhsStatusLabels[marker.status]) jhsStatusByScene.set(String(sceneId), marker);
         });
         (cached.checkedIds || []).forEach(sceneId => jhsCheckedSceneIds.add(String(sceneId)));
+
         if (Number.isFinite(cached.fetchedAt)) jhsMarkersFetchedAt = cached.fetchedAt;
       }
-    } catch (_) { /* Cache is only an acceleration hint. */ }
+    } catch (_) {}
     return jhsStatusByScene;
   }
 
@@ -1391,8 +1251,9 @@
         fetchedAt: jhsMarkersFetchedAt,
         markers: Object.fromEntries(restoreJhsStatuses()),
         checkedIds: Array.from(jhsCheckedSceneIds),
+
       }));
-    } catch (_) { /* The in-memory cache remains usable. */ }
+    } catch (_) {}
   }
 
   function currentSceneStatus(sceneId) {
@@ -1428,7 +1289,7 @@
       try {
         const sceneId = new URL(link.getAttribute('href'), window.location.origin).pathname.match(/^\/scenes\/(\d+)(?:\/|$)/)?.[1];
         if (sceneId) ids.add(sceneId);
-      } catch (_) { /* Ignore unusual card URLs. */ }
+      } catch (_) {}
     });
     return Array.from(ids);
   }
@@ -1441,12 +1302,13 @@
       let sceneId = '';
       try {
         sceneId = new URL(link.getAttribute('href'), window.location.origin).pathname.match(/^\/scenes\/(\d+)(?:\/|$)/)?.[1] || '';
-      } catch (_) { /* Ignore unusual card URLs. */ }
+      } catch (_) {}
       if (!sceneId) return;
       thumbnail.classList.add('stash-library-cover');
-      let badge = thumbnail.querySelector(`:scope > .${libraryBadgeClass}`);
+      const badge = thumbnail.querySelector(`:scope > .${libraryBadgeClass}`);
       if (badge) badge.remove();
       const status = currentSceneStatus(sceneId);
+
       applyLibraryCardStatus(thumbnail.closest('.scene-card'), sceneId, status);
     });
     if (enforceMarkedSceneSelections()) scheduleInstall();
@@ -1462,7 +1324,7 @@
       return;
     }
     if (!cardStatus) {
-      cardStatus = document.createElement('span');
+      cardStatus = markOwnUi(document.createElement('span'));
       cardStatus.className = 'stash-library-card-status';
       const dateLeaf = Array.from(card.querySelectorAll('.card-section *, .scene-card-section *'))
         .find(element => element.children.length === 0 && /^\d{4}-\d{2}-\d{2}(?:\s|$)/.test(element.textContent.trim()));
@@ -1472,6 +1334,7 @@
         (cardSection || card).appendChild(cardStatus);
       }
     }
+    markOwnUi(cardStatus);
     const marker = jhsStatusByScene.get(sceneId);
     cardStatus.dataset.sceneId = sceneId;
     cardStatus.dataset.status = status;
@@ -1528,7 +1391,9 @@
           if (markers[sceneId]) jhsStatusByScene.set(sceneId, markers[sceneId]);
           else jhsStatusByScene.delete(sceneId);
           jhsCheckedSceneIds.add(sceneId);
+
         });
+
         jhsMarkersFetchedAt = Date.now();
         saveJhsStatuses();
         applyLibraryBadges();
@@ -1555,6 +1420,308 @@
     loadJhsMarkers(successfulIds).then(scheduleLibraryBadgeRefresh).catch(() => {});
   }
 
+  /* Bottom-Centered Three-State Floating Command Dock (#stash-115-command-dock) */
+  function setCommandDockMinimized(minimized, persist = true) {
+    commandDockMinimized = Boolean(minimized);
+    if (persist) {
+      try { window.localStorage.setItem(commandDockMinStorageKey, commandDockMinimized ? '1' : '0'); } catch (_) {}
+    }
+    installCommandDock();
+  }
+
+  function ensureCommandDock() {
+    let dock = document.getElementById(commandDockId);
+    if (dock && dock._parts) return dock._parts;
+    if (dock) dock.remove();
+
+    dock = markOwnUi(document.createElement('section'));
+    dock.id = commandDockId;
+    dock.setAttribute('role', 'region');
+    dock.setAttribute('aria-label', '115 批量转存操作岛');
+
+    const bar = taskCenterElement('div', 's115-dock-bar');
+    const selPill = taskCenterElement('span', 's115-dock-sel-pill');
+    selPill.setAttribute('aria-live', 'polite');
+
+    const clearBtn = taskCenterElement('button', 's115-dock-btn is-ghost');
+    clearBtn.id = clearSelectionButtonId;
+    clearBtn.type = 'button';
+    clearBtn.textContent = '✕ 清空';
+    clearBtn.title = '清空当前页面已勾选的影片';
+    clearBtn.addEventListener('click', clearPageSelection);
+
+    const selectedBtn = taskCenterElement('button', 's115-dock-btn is-primary');
+    selectedBtn.id = selectedBatchButtonId;
+    selectedBtn.type = 'button';
+    selectedBtn.addEventListener('click', openSelectedScenesJob);
+
+    const batchBtn = taskCenterElement('button', 's115-dock-btn');
+    batchBtn.id = batchButtonId;
+    batchBtn.type = 'button';
+
+    const sep1 = taskCenterElement('span', 's115-dock-sep');
+
+    const pageTools = taskCenterElement('div', 's115-board-group');
+    pageTools.id = pageSelectionToolbarId;
+
+    const selectPageBtn = taskCenterElement('button', 's115-dock-btn');
+    selectPageBtn.id = selectPageButtonId;
+    selectPageBtn.type = 'button';
+    selectPageBtn.title = '勾选当前页面所有无状态标记的影片（不含后续分页）';
+    selectPageBtn.addEventListener('click', () => changePageSelection(false));
+
+    const invertPageBtn = taskCenterElement('button', 's115-dock-btn');
+    invertPageBtn.id = invertPageButtonId;
+    invertPageBtn.type = 'button';
+    invertPageBtn.title = '反转当前页面未标记影片的勾选状态';
+    invertPageBtn.addEventListener('click', () => changePageSelection(true));
+
+    pageTools.append(selectPageBtn, invertPageBtn);
+
+    const sep2 = taskCenterElement('span', 's115-dock-sep');
+
+    const minBtn = taskCenterElement('button', 's115-dock-icon-btn');
+    minBtn.type = 'button';
+    minBtn.dataset.dockMinimize = '1';
+    minBtn.title = '最小化收纳操作岛（新勾选卡片时自动唤醒）';
+    minBtn.setAttribute('aria-label', '最小化收纳操作岛');
+    minBtn.appendChild(createSvgIcon('chevronDown', 16));
+    minBtn.addEventListener('click', () => setCommandDockMinimized(true));
+
+    bar.append(selPill, clearBtn, selectedBtn, batchBtn, sep1, pageTools, sep2, minBtn);
+
+    const wakeBtn = taskCenterElement('button', 's115-dock-wake');
+    wakeBtn.type = 'button';
+    wakeBtn.dataset.dockExpand = '1';
+    wakeBtn.title = '展开 115 批量转存操作岛';
+    wakeBtn.setAttribute('aria-label', '展开 115 批量转存操作岛');
+    const wakeText = taskCenterElement('span', '', '115');
+    wakeBtn.append(createSvgIcon('bolt', 14), wakeText, createSvgIcon('chevronUp', 14));
+    wakeBtn.addEventListener('click', () => setCommandDockMinimized(false));
+
+    dock.append(bar, wakeBtn);
+    document.body.appendChild(dock);
+
+    dock._parts = {
+      dock, bar, selPill, clearBtn, selectedBtn, batchBtn,
+      sep1, pageTools, selectPageBtn, invertPageBtn, sep2, minBtn, wakeBtn, wakeText,
+    };
+    return dock._parts;
+  }
+
+  function installCommandDock() {
+    const legacyLeft = document.getElementById(legacyFilterBatchDockId);
+    const legacyRight = document.getElementById(legacySelectedBatchDockId);
+    if (legacyLeft) legacyLeft.remove();
+    if (legacyRight) legacyRight.remove();
+
+    const category = categoryInfo();
+    const sceneList = isSceneList();
+    const existingDock = document.getElementById(commandDockId);
+    if (!category && !sceneList) {
+      if (existingDock) existingDock.remove();
+      lastKnownSelectedCount = 0;
+      return;
+    }
+
+    const selectedCount = sceneList ? selectedSceneIds().length : 0;
+    if (sceneList && selectedCount > lastKnownSelectedCount && commandDockMinimized) {
+      commandDockMinimized = false;
+      try { window.localStorage.setItem(commandDockMinStorageKey, '0'); } catch (_) {}
+    }
+    lastKnownSelectedCount = selectedCount;
+
+    const parts = ensureCommandDock();
+    const state = commandDockMinimized ? 'minimized' : (sceneList && selectedCount > 0 ? 'selected' : 'idle');
+    parts.dock.dataset.dockState = state;
+    parts.bar.hidden = commandDockMinimized;
+    parts.wakeBtn.hidden = !commandDockMinimized;
+    parts.wakeText.textContent = selectedCount > 0 ? `115 (${selectedCount})` : '115';
+
+    if (sceneList) {
+      const hasCheckboxes = sceneSelectionCheckboxes().length > 0;
+      parts.pageTools.hidden = false;
+      parts.selectPageBtn.disabled = !hasCheckboxes;
+      parts.invertPageBtn.disabled = !hasCheckboxes;
+      parts.sep2.hidden = false;
+
+      if (selectedCount > 0) {
+        parts.selPill.hidden = false;
+        parts.selPill.textContent = `已选 ${selectedCount} 部`;
+        parts.clearBtn.hidden = false;
+        parts.selectedBtn.hidden = false;
+        parts.selectedBtn.disabled = false;
+        parts.selectedBtn.replaceChildren(
+          createSvgIcon('bolt', 14),
+          taskCenterElement('span', '', `转存已勾选 (${selectedCount})`),
+        );
+        parts.selectedBtn.title = `仅解析并转存当前页面勾选的 ${selectedCount} 部未标记影片`;
+
+        parts.selectPageBtn.textContent = '全选';
+        parts.invertPageBtn.textContent = '反选';
+
+        parts.batchBtn.className = 's115-dock-btn';
+        parts.batchBtn.replaceChildren(taskCenterElement('span', '', '筛选全量'));
+        parts.batchBtn.title = '对整个当前筛选结果跨全部分页创建任务，自动跳过已标记影片';
+        parts.batchBtn.onclick = openCurrentFilterJob;
+        parts.sep1.hidden = false;
+        // Reorder bar for State 2: selPill | clearBtn | selectedBtn | sep1 | pageTools | batchBtn | sep2 | minBtn
+        const desired = [parts.selPill, parts.clearBtn, parts.selectedBtn, parts.sep1, parts.pageTools, parts.batchBtn, parts.sep2, parts.minBtn];
+        if (parts.bar.children.length !== desired.length || desired.some((el, i) => parts.bar.children[i] !== el)) {
+          parts.bar.replaceChildren(...desired);
+        }
+      } else {
+        parts.selPill.hidden = true;
+        parts.clearBtn.hidden = true;
+        parts.selectedBtn.hidden = true;
+        parts.selectedBtn.disabled = true;
+
+        parts.selectPageBtn.textContent = '全选本页';
+        parts.invertPageBtn.textContent = '反选';
+
+        parts.batchBtn.className = 's115-dock-btn is-scope';
+        parts.batchBtn.replaceChildren(
+          createSvgIcon('bolt', 14),
+          taskCenterElement('span', '', '筛选全部转存 115'),
+          taskCenterElement('span', 's115-dock-sub', '跳过已标'),
+        );
+        parts.batchBtn.title = '对整个当前筛选结果跨全部分页创建任务，自动跳过已标记影片';
+        parts.batchBtn.onclick = openCurrentFilterJob;
+        parts.sep1.hidden = false;
+        const desired = [parts.batchBtn, parts.sep1, parts.pageTools, parts.sep2, parts.minBtn];
+        if (parts.bar.children.length !== desired.length || desired.some((el, i) => parts.bar.children[i] !== el)) {
+          parts.bar.replaceChildren(...desired);
+        }
+      }
+    } else if (category) {
+      parts.selPill.hidden = false;
+      parts.selPill.textContent = `${category.label}批量`;
+      parts.clearBtn.hidden = true;
+      parts.selectedBtn.hidden = true;
+      parts.pageTools.hidden = true;
+      parts.sep1.hidden = true;
+      parts.sep2.hidden = false;
+
+      parts.batchBtn.className = 's115-dock-btn is-primary';
+      parts.batchBtn.replaceChildren(
+        createSvgIcon('bolt', 14),
+        taskCenterElement('span', '', `本${category.label}全部转存 115`),
+        taskCenterElement('span', 's115-dock-sub', '跳过已标'),
+      );
+      parts.batchBtn.title = `读取本${category.label}的全部影片分页；自动跳过已有状态标记的影片`;
+      parts.batchBtn.onclick = () => openJob(category.kind, category.id);
+      const desired = [parts.selPill, parts.batchBtn, parts.sep2, parts.minBtn];
+      if (parts.bar.children.length !== desired.length || desired.some((el, i) => parts.bar.children[i] !== el)) {
+        parts.bar.replaceChildren(...desired);
+      }
+    }
+  }
+  /* Section 03 · Detail Page Unified Action Bar, Cinema Player & Semantic Queue Modal */
+  function selectableTag(anchor) {
+    if (!anchor || anchor.closest(`#${tagBarId}, #${tagToggleId}, #${sceneActionBarId}, nav, [role="navigation"]`)) return null;
+    let url;
+    try { url = new URL(anchor.getAttribute('href'), window.location.href); } catch (_) { return null; }
+    if (url.origin !== window.location.origin) return null;
+    const match = url.pathname.match(/^\/tags\/(\d+)\/?$/);
+    let id = match ? match[1] : '';
+    let criterionLabel = '';
+    if (!id && /^\/scenes\/?$/.test(url.pathname)) {
+      for (const key of ['c', 'qfc']) {
+        const raw = url.searchParams.get(key);
+        if (!raw) continue;
+        try {
+          const criterion = JSON.parse(raw.replace(/\(/g, '{').replace(/\)/g, '}'));
+          const items = criterion && criterion.type === 'tags' && criterion.value && criterion.value.items;
+          if (!Array.isArray(items) || items.length !== 1 || !/^\d+$/.test(String(items[0].id))) continue;
+          id = String(items[0].id);
+          criterionLabel = String(items[0].label || '').trim();
+          break;
+        } catch (_) {}
+      }
+    }
+    const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim() || criterionLabel;
+    if (!id || !label || label === '标签') return null;
+    return { id, label };
+  }
+
+  function tagSearchUrl() {
+    const criterion = {
+      type: 'tags', modifier: 'INCLUDES_ALL',
+      value: { items: [...selectedTags.values()], excluded: [] },
+    };
+    return `/scenes?c=${encodeURIComponent(encodedCriterion({ criterion }))}&sortby=date&sortdir=desc`;
+  }
+
+  function ensureTagSelectionBar() {
+    let bar = document.getElementById(tagBarId);
+    if (bar) return bar;
+    bar = markOwnUi(document.createElement('div'));
+    bar.id = tagBarId;
+    bar.hidden = true;
+    const countSpan = taskCenterElement('span', 'stash-tag-multi-count', '已选 0 个标签');
+    const labelsSpan = taskCenterElement('span', 'stash-tag-multi-labels', '');
+    const searchBtn = taskCenterElement('button', '', '匹配全部标签');
+    searchBtn.type = 'button';
+    searchBtn.dataset.search = '1';
+    searchBtn.disabled = true;
+    searchBtn.addEventListener('click', () => {
+      if (selectedTags.size) window.location.href = tagSearchUrl();
+    });
+    const clearBtn = taskCenterElement('button', '', '清空');
+    clearBtn.type = 'button';
+    clearBtn.dataset.clear = '1';
+    clearBtn.disabled = true;
+    clearBtn.addEventListener('click', () => {
+      selectedTags.clear();
+      renderTagSelection();
+    });
+    bar.append(countSpan, labelsSpan, searchBtn, clearBtn);
+    return bar;
+  }
+
+  function renderTagSelection() {
+    const toggle = document.getElementById(tagToggleId);
+    const bar = document.getElementById(tagBarId);
+    if (toggle) {
+      const labelSpan = toggle.querySelector('[data-tag-toggle-text]');
+      if (labelSpan) labelSpan.textContent = tagSelectionMode ? '退出标签多选' : '多选标签';
+      else toggle.textContent = tagSelectionMode ? '退出标签多选' : '多选标签';
+      toggle.classList.toggle('active', tagSelectionMode);
+      toggle.setAttribute('aria-pressed', tagSelectionMode ? 'true' : 'false');
+    }
+    if (bar) {
+      bar.hidden = !tagSelectionMode;
+      const countEl = bar.querySelector('.stash-tag-multi-count');
+      const labelsEl = bar.querySelector('.stash-tag-multi-labels');
+      const searchEl = bar.querySelector('[data-search]');
+      const clearEl = bar.querySelector('[data-clear]');
+      if (countEl) countEl.textContent = `已选 ${selectedTags.size} 个标签`;
+      if (labelsEl) labelsEl.textContent = [...selectedTags.values()].map(tag => tag.label).join('、');
+      if (searchEl) searchEl.disabled = selectedTags.size === 0;
+      if (clearEl) clearEl.disabled = selectedTags.size === 0;
+    }
+    document.querySelectorAll('a[href]').forEach(anchor => {
+      const tag = tagSelectionMode ? selectableTag(anchor) : null;
+      anchor.classList.toggle('stash-tag-selectable', Boolean(tag));
+      anchor.classList.toggle('stash-tag-selected', Boolean(tag && selectedTags.has(tag.id)));
+      if (tag) anchor.setAttribute('aria-pressed', selectedTags.has(tag.id) ? 'true' : 'false');
+      else anchor.removeAttribute('aria-pressed');
+    });
+  }
+
+  document.addEventListener('click', event => {
+    if (!tagSelectionMode || !/^\/scenes\/\d+(?:\/|$)/.test(window.location.pathname)) return;
+    const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    const tag = selectableTag(anchor);
+    if (!tag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    if (selectedTags.has(tag.id)) selectedTags.delete(tag.id);
+    else selectedTags.set(tag.id, tag);
+    renderTagSelection();
+  }, true);
+
   function renderJhsStatusButtons(container, sceneId, busy = false) {
     const current = currentSceneStatus(sceneId);
     const signature = `${sceneId}|${current}|${busy ? '1' : '0'}`;
@@ -1572,9 +1739,7 @@
       button.addEventListener('click', () => setJhsSceneStatus(sceneId, status));
       container.appendChild(button);
     });
-    const error = document.createElement('span');
-    error.className = 'stash-jhs-status-error';
-    container.appendChild(error);
+    container.appendChild(taskCenterElement('span', 'stash-jhs-status-error'));
   }
 
   async function loadJhsSceneStatus(sceneId) {
@@ -1613,7 +1778,7 @@
       container.dataset.busy = '0';
       renderJhsStatusButtons(container, sceneId);
     } catch (error) {
-      setLocalJhsStatus(sceneId, previous, previousMarker && previousMarker.source || 'stash');
+      setLocalJhsStatus(sceneId, previous, (previousMarker && previousMarker.source) || 'stash');
       container.dataset.busy = '0';
       renderJhsStatusButtons(container, sceneId);
       const message = container.querySelector('.stash-jhs-status-error');
@@ -1630,7 +1795,7 @@
   function showJhsGlobalStatusError(sceneId, error) {
     let toast = document.getElementById(jhsGlobalStatusErrorId);
     if (!toast) {
-      toast = document.createElement('div');
+      toast = markOwnUi(document.createElement('div'));
       toast.id = jhsGlobalStatusErrorId;
       toast.setAttribute('role', 'alert');
       document.body.appendChild(toast);
@@ -1640,33 +1805,317 @@
     toast._hideTimer = window.setTimeout(() => toast.remove(), 8000);
   }
 
-  function installJhsStatusButtons() {
-    const scene = sceneInfo();
-    const old = document.getElementById('stash-jhs-status-buttons');
-    if (!scene || !uiFeatures.jhs_enabled) {
-      if (old) old.remove();
+  function syncActionBarPlaybackButton(sceneId) {
+    const bar = document.getElementById(sceneActionBarId);
+    const primaryGroup = bar ? bar.querySelector('.s115-actionbar-primary') : null;
+    const oldBtn = document.getElementById(av123ButtonId);
+    if (!primaryGroup || !av123LastPlaybackMeta || av123LastPlaybackMeta.sceneId !== String(sceneId) || !av123LastPlaybackMeta.available) {
+      if (oldBtn) oldBtn.remove();
+      return;
+    }
+    const westernMode = Boolean(av123LastPlaybackMeta.westernMode);
+    let btn = oldBtn;
+    if (!btn) {
+      btn = markOwnUi(document.createElement('button'));
+      btn.id = av123ButtonId;
+      btn.type = 'button';
+      btn.className = 's115-action-btn is-play';
+    }
+    btn.dataset.sceneId = String(sceneId);
+    btn.replaceChildren(
+      createSvgIcon('play', 14),
+      taskCenterElement('span', '', westernMode ? '欧美在线' : '在线播放'),
+    );
+    btn.title = westernMode
+      ? '在详情页内播放；欧美来源 PornMz / FXPornHD'
+      : '在详情页内播放；123av 与 MissAV 均由浏览器直连';
+    btn.onclick = () => openAv123Playback(sceneId, westernMode);
+    if (btn.parentElement !== primaryGroup) primaryGroup.appendChild(btn);
+  }
+
+  function installSceneActionBar(scene) {
+    // Strictly keep all <h1> titles 100% pure without any plugin buttons inside.
+    document.querySelectorAll('h1.stash-115-title-row').forEach(h => h.classList.remove('stash-115-title-row'));
+
+    const existingBar = document.getElementById(sceneActionBarId);
+    if (!scene) {
+      if (existingBar) existingBar.remove();
+      [sceneButtonId, av123ButtonId, 'stash-jhs-status-buttons', tagToggleId, tagBarId].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.remove();
+      });
+      tagSelectionMode = false;
+      tagSelectionSceneId = '';
+      selectedTags.clear();
       jhsSceneRequestedFor = '';
       return;
     }
-    let container = old;
-    if (!container || container.dataset.sceneId !== scene.id) {
-      if (container) container.remove();
-      container = document.createElement('div');
-      container.id = 'stash-jhs-status-buttons';
-      container.className = 'stash-jhs-statuses';
-      container.dataset.sceneId = scene.id;
-      const transfer = document.getElementById(sceneButtonId);
-      if (transfer && transfer.parentElement) transfer.insertAdjacentElement('afterend', container);
-      else if (scene.heading) scene.heading.appendChild(container);
-      else if (scene.anchor) scene.anchor.insertAdjacentElement('afterend', container);
-      else document.body.appendChild(container);
+
+    if (tagSelectionSceneId !== scene.id) {
+      tagSelectionSceneId = scene.id;
+      tagSelectionMode = false;
+      selectedTags.clear();
     }
-    renderJhsStatusButtons(container, scene.id, container.dataset.busy === '1');
-    const transfer = document.getElementById(sceneButtonId);
-    if (transfer && transfer.parentElement && container.parentElement !== transfer.parentElement) {
-      transfer.insertAdjacentElement('afterend', container);
+
+    let bar = existingBar;
+    if (!bar || !bar._parts) {
+      if (bar) bar.remove();
+      bar = markOwnUi(document.createElement('section'));
+      bar.id = sceneActionBarId;
+      bar.setAttribute('role', 'toolbar');
+      bar.setAttribute('aria-label', '影片媒体操作工具栏');
+
+      const mainRow = taskCenterElement('div', 's115-actionbar-main');
+      const primaryGroup = taskCenterElement('div', 's115-actionbar-primary');
+      const jhsGroup = taskCenterElement('div', 's115-actionbar-jhs');
+      const toolsGroup = taskCenterElement('div', 's115-actionbar-tools');
+      mainRow.append(primaryGroup, jhsGroup, toolsGroup);
+
+      const transferBtn = markOwnUi(taskCenterElement('button', 's115-action-btn is-primary'));
+      transferBtn.id = sceneButtonId;
+      transferBtn.type = 'button';
+      transferBtn.title = '在 Stash 内查询磁链并确认转存';
+      transferBtn.append(createSvgIcon('cloud', 15), taskCenterElement('span', '', '转存到 115'));
+      primaryGroup.appendChild(transferBtn);
+
+      const tagBtn = markOwnUi(taskCenterElement('button', 's115-action-btn'));
+      tagBtn.id = tagToggleId;
+      tagBtn.type = 'button';
+      tagBtn.title = '开启后点击详情页标签可多选，并按全部标签交集搜索影片';
+      const tagBtnLabel = taskCenterElement('span', '', '多选标签');
+      tagBtnLabel.dataset.tagToggleText = '1';
+      tagBtn.append(createSvgIcon('tag', 14), tagBtnLabel);
+      tagBtn.addEventListener('click', () => {
+        tagSelectionMode = !tagSelectionMode;
+        renderTagSelection();
+      });
+      toolsGroup.appendChild(tagBtn);
+
+      const selectionDrawer = ensureTagSelectionBar();
+      bar.append(mainRow, selectionDrawer);
+      bar._parts = { primaryGroup, jhsGroup, toolsGroup, transferBtn, tagBtn, selectionDrawer };
     }
-    if (jhsSceneRequestedFor !== scene.id || !jhsCheckedSceneIds.has(scene.id)) loadJhsSceneStatus(scene.id);
+
+    bar.dataset.sceneId = scene.id;
+    bar._parts.transferBtn.onclick = () => openJob('scene', scene.id);
+
+    // Mount right BELOW <h1> (never inside <h1>)
+    if (scene.heading) {
+      bar.classList.remove('is-fallback');
+      if (bar.previousElementSibling !== scene.heading) {
+        scene.heading.insertAdjacentElement('afterend', bar);
+      }
+    } else if (scene.anchor) {
+      bar.classList.remove('is-fallback');
+      if (bar.previousElementSibling !== scene.anchor) {
+        scene.anchor.insertAdjacentElement('afterend', bar);
+      }
+    } else {
+      bar.classList.add('is-fallback');
+      if (!bar.isConnected) document.body.appendChild(bar);
+    }
+
+    // JHS 5-state segmented capsule inside middle group
+    let jhsContainer = document.getElementById('stash-jhs-status-buttons');
+    if (!uiFeatures.jhs_enabled) {
+      if (jhsContainer) jhsContainer.remove();
+      jhsSceneRequestedFor = '';
+    } else {
+      if (!jhsContainer || jhsContainer.dataset.sceneId !== scene.id) {
+        if (jhsContainer) jhsContainer.remove();
+        jhsContainer = markOwnUi(document.createElement('div'));
+        jhsContainer.id = 'stash-jhs-status-buttons';
+        jhsContainer.className = 'stash-jhs-statuses';
+        jhsContainer.dataset.sceneId = scene.id;
+      }
+      if (jhsContainer.parentElement !== bar._parts.jhsGroup) {
+        bar._parts.jhsGroup.appendChild(jhsContainer);
+      }
+      renderJhsStatusButtons(jhsContainer, scene.id, jhsContainer.dataset.busy === '1');
+      if (jhsSceneRequestedFor !== scene.id || !jhsCheckedSceneIds.has(scene.id)) {
+        loadJhsSceneStatus(scene.id);
+      }
+    }
+
+    syncActionBarPlaybackButton(scene.id);
+    renderTagSelection();
+  }
+
+  function closeAv123Playback() {
+    const overlay = document.getElementById(av123OverlayId);
+    if (overlay) {
+      const frame = overlay.querySelector('iframe');
+      if (frame) frame.src = 'about:blank';
+      overlay.remove();
+    }
+    document.documentElement.classList.remove(av123ScrollLockClass);
+    document.body.classList.remove(av123ScrollLockClass);
+    if (av123EscapeHandler) {
+      document.removeEventListener('keydown', av123EscapeHandler, true);
+      av123EscapeHandler = null;
+    }
+  }
+
+  function openAv123Playback(sceneId, western = false) {
+    closeAv123Playback();
+    const overlay = markOwnUi(document.createElement('div'));
+    overlay.id = av123OverlayId;
+    overlay.dataset.sceneId = String(sceneId);
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', western ? '欧美在线播放' : '123av 在线播放');
+
+    const dialog = taskCenterElement('div', 'stash-av123-dialog');
+    const head = taskCenterElement('div', 'stash-av123-dialog-head');
+    const title = taskCenterElement('strong', '', western ? '欧美在线播放' : '在线直连播放');
+    const close = taskCenterElement('button', 'stash-av123-close');
+    close.type = 'button';
+    close.append(createSvgIcon('close', 13), taskCenterElement('span', '', '关闭播放'));
+    close.addEventListener('click', closeAv123Playback);
+    head.append(title, close);
+
+    const host = taskCenterElement('div', 'stash-av123-frame-host');
+    const frame = document.createElement('iframe');
+    frame.title = '在线播放';
+    frame.src = `${apiBase}/av123/player/${encodeURIComponent(sceneId)}?embed=1${western ? '&western=1' : ''}`;
+    frame.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = 'no-referrer';
+    frame.setAttribute('scrolling', 'no');
+    host.appendChild(frame);
+    dialog.append(head, host);
+    overlay.appendChild(dialog);
+    overlay.addEventListener('click', event => {
+      if (event.target === overlay) closeAv123Playback();
+    });
+    av123EscapeHandler = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAv123Playback();
+      }
+    };
+    document.addEventListener('keydown', av123EscapeHandler, true);
+    document.documentElement.classList.add(av123ScrollLockClass);
+    document.body.classList.add(av123ScrollLockClass);
+    document.body.appendChild(overlay);
+    close.focus();
+  }
+
+  function resetAv123NoFile() {
+    const panel = document.getElementById(av123NoFileId);
+    if (!panel) return;
+    panel.removeAttribute('id');
+    delete panel.dataset.sceneId;
+    delete panel.dataset.s115Ui;
+    panel.replaceChildren(document.createTextNode('This scene has no file.'));
+  }
+
+  function installAv123NoFile(panel, scene, coverUrl, western = false) {
+    panel.id = av123NoFileId;
+    panel.dataset.sceneId = scene.id;
+    markOwnUi(panel);
+
+    const backdrop = document.createElement('img');
+    backdrop.className = 's115-av123-backdrop';
+    backdrop.src = coverUrl;
+    backdrop.alt = '';
+    backdrop.setAttribute('aria-hidden', 'true');
+
+    const cover = document.createElement('img');
+    cover.className = 'stash-av123-cover';
+    cover.src = coverUrl;
+    cover.alt = `${scene.title || '影片'}封面`;
+
+    const shade = taskCenterElement('div', 'stash-av123-cover-shade');
+    const button = taskCenterElement('button', 'stash-av123-cover-play');
+    button.type = 'button';
+    button.setAttribute('aria-label', western ? '播放欧美在线流' : '播放在线直连流');
+    button.title = western
+      ? '在详情页内播放；欧美来源 PornMz / FXPornHD'
+      : '在详情页内播放；123av 与 MissAV 均由浏览器直连';
+
+    const ring = taskCenterElement('span', 's115-play-ring');
+    ring.appendChild(createSvgIcon('play', 28));
+    const caption = taskCenterElement(
+      'span',
+      's115-play-caption',
+      western ? 'PornMz · FXPornHD 欧美直连播放' : '123av · MissAV 影院直连播放',
+    );
+    button.append(ring, caption);
+    button.addEventListener('click', () => openAv123Playback(scene.id, western));
+    shade.appendChild(button);
+    panel.replaceChildren(backdrop, cover, shade);
+  }
+
+  async function installAv123Playback() {
+    const scene = sceneInfo();
+    const oldBtn = document.getElementById(av123ButtonId);
+    const oldNoFile = document.getElementById(av123NoFileId);
+    const oldOverlay = document.getElementById(av123OverlayId);
+    if (oldOverlay && (!scene || oldOverlay.dataset.sceneId !== scene.id)) closeAv123Playback();
+    if (!scene) {
+      av123RequestSerial += 1;
+      av123LastPlaybackMeta = null;
+      if (oldBtn) oldBtn.remove();
+      resetAv123NoFile();
+      return;
+    }
+
+    const noFile = document.querySelector('.scene-player-no-file');
+    if (av123LastPlaybackMeta && av123LastPlaybackMeta.sceneId === scene.id) {
+      if (av123LastPlaybackMeta.available) {
+        syncActionBarPlaybackButton(scene.id);
+        if (noFile && noFile.isConnected && av123LastPlaybackMeta.screenshot && oldNoFile !== noFile) {
+          installAv123NoFile(noFile, { id: scene.id, title: av123LastPlaybackMeta.title }, av123LastPlaybackMeta.screenshot, av123LastPlaybackMeta.westernMode);
+        }
+      }
+      return;
+    }
+
+    if (oldBtn) oldBtn.remove();
+    if (oldNoFile) resetAv123NoFile();
+    const serial = ++av123RequestSerial;
+    try {
+      const response = await fetch('/graphql', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: 'query($id:ID!){findScene(id:$id){title code tags{name} urls paths{screenshot} stash_ids{endpoint stash_id}}}',
+          variables: { id: scene.id },
+        }),
+      });
+      const payload = await response.json();
+      const data = payload.data && payload.data.findScene;
+      if (!data || serial !== av123RequestSerial || !sceneInfo() || sceneInfo().id !== scene.id) return;
+      const hasSource = (data.stash_ids || []).some(value => /^https?:\/\/123av\.com\/?$/i.test(value.endpoint || ''))
+        || (data.urls || []).some(value => /^https?:\/\/(?:www\.)?123av\.com\/cn\/v\//i.test(value));
+      const tags = new Set((data.tags || []).map(tag => String(tag.name || '')));
+      const japanese = ['有码', '无码', 'FC2', '动漫'].some(tag => tags.has(tag))
+        || /\b(?:FC2|HEYZO|MUSUME|PACO|CARIBBEANCOM|10MUSUME|1PONDO)\b/i.test(data.code || '');
+      const western = (data.stash_ids || []).some(value => /stashdb\.org/i.test(value.endpoint || ''));
+      const westernMode = western && !japanese && !hasSource;
+      const available = !(westernMode && !uiFeatures.western_playback_enabled) && (hasSource || japanese || westernMode);
+      const screenshot = (data.paths && data.paths.screenshot) || '';
+      av123LastPlaybackMeta = {
+        sceneId: scene.id,
+        title: data.title || '',
+        westernMode,
+        screenshot,
+        available,
+      };
+      if (!available) return;
+      const liveNoFile = document.querySelector('.scene-player-no-file');
+      if (liveNoFile && liveNoFile.isConnected && screenshot) {
+        installAv123NoFile(liveNoFile, { id: scene.id, title: data.title }, screenshot, westernMode);
+      }
+      syncActionBarPlaybackButton(scene.id);
+    } catch (_) {}
+  }
+
+  /* Semantic Magnet Selection Modal (#stash-115-modal) */
+  function storageKey(kind, id, mode = '115') {
+    const base = `stash115.job.${kind}.${id}`;
+    return mode === 'm3u8' ? `${base}.m3u8` : base;
   }
 
   function statusText(status) {
@@ -1696,24 +2145,27 @@
     return `${sizeMb >= 100 ? sizeMb.toFixed(0) : sizeMb.toFixed(1)} MB`;
   }
 
-  function candidateResolution(candidate) {
-    const value = Number((candidate || {}).res);
-    return Number.isFinite(value) && value > 0 ? `${value}p` : '清晰度未知';
-  }
-
   function candidateResolutionValue(candidate) {
     const explicit = Number((candidate || {}).res);
     if (Number.isFinite(explicit) && explicit > 0) return explicit;
     const text = `${(candidate || {}).name || ''} ${(candidate || {}).magnet || ''}`;
     const resolutions = [
       [4320, /(?:4320p|7680x4320|\b8k\b)/i],
-      [2160, /(?:2160p|3840x2160|\b4k\b)/i],
+      [2160, /(?:2160p|3840x2160|\b4k\b|\buhd\b)/i],
       [1440, /(?:1440p|2560x1440|\b2k\b)/i],
-      [1080, /(?:1080p|1920x1080)/i],
+      [1080, /(?:1080p|1920x1080|\bfhd\b)/i],
       [720, /(?:720p|1280x720)/i],
       [480, /(?:480p|854x480|640x480)/i],
     ];
     return resolutions.find(([, pattern]) => pattern.test(text))?.[0] || 0;
+  }
+
+  function candidateResolution(candidate) {
+    const value = candidateResolutionValue(candidate);
+    if (value >= 4320) return '8K';
+    if (value >= 2160) return '4K';
+    if (value >= 1440) return '2K';
+    return value > 0 ? `${value}P` : '清晰度未知';
   }
 
   function candidateSizeMB(candidate) {
@@ -1725,6 +2177,70 @@
     const unit = match[2].toUpperCase().replace('IB', 'B');
     const factors = { B: 1 / 1048576, KB: 1 / 1024, MB: 1, GB: 1024, TB: 1048576 };
     return Number.isFinite(amount) ? amount * (factors[unit] || 0) : 0;
+  }
+
+  function candidateSourceLabel(source) {
+    const value = String(source || '').trim();
+    return ({ sukebei: 'Sukebei', u9a9: 'U9A9', '123av': '123av' })[value.toLowerCase()]
+      || value || '未知来源';
+  }
+
+  function candidateSourceKey(source) {
+    return String(source || '').trim().toLowerCase();
+  }
+
+  function candidateSelectionKey(candidate) {
+    return String((candidate || {}).selection_key || '').trim().toLowerCase();
+  }
+
+  function extractCandidateBadges(candidate) {
+    const badges = [];
+    const name = String((candidate || {}).name || '');
+    const resVal = candidateResolutionValue(candidate);
+
+    badges.push({ key: 'source', text: candidateSourceLabel(candidate && candidate.source), tone: 'source' });
+
+    if (/^\s*\+{3,}/.test(name)) {
+      badges.push({ key: 'preferred', text: '★ 优选', tone: 'preferred' });
+    }
+
+    if (resVal >= 4320) badges.push({ key: 'res', text: '8K', tone: 'res-4k' });
+    else if (resVal >= 2160) badges.push({ key: 'res', text: '4K / 2160P', tone: 'res-4k' });
+    else if (resVal >= 1440) badges.push({ key: 'res', text: '2K / 1440P', tone: 'res-2k' });
+    else if (resVal >= 1080) badges.push({ key: 'res', text: '1080P', tone: 'res-1080' });
+    else if (resVal >= 720) badges.push({ key: 'res', text: '720P', tone: 'res-720' });
+    else if (resVal > 0) badges.push({ key: 'res', text: `${resVal}P`, tone: 'muted' });
+
+    const hasZhSub = /(?:中文字幕|中字|简繁|内封中字|外挂中字|(?:[-_.\s\[【(])(?:CHS|CHT|CH|UC|U-C)(?=[-_.\s\]】)]|$)|(?:[-_\[\s【(])C(?![-_]?\d{2,})(?=[-_.\s\]】)]|$))/i.test(name);
+    if (hasZhSub) {
+      badges.push({ key: 'sub-zh', text: '中文字幕', tone: 'emerald' });
+    }
+
+    if (/(?:破解|马赛克破坏|decensored)/i.test(name)) {
+      badges.push({ key: 'uncensored', text: '无码破解', tone: 'amber' });
+    } else if (/(?:流出|leaked?)/i.test(name)) {
+      badges.push({ key: 'uncensored', text: '无码流出', tone: 'amber' });
+    } else if (/(?:无码|無碼|uncensored|無修正|(?:[-_.\[\s【(])UC(?=[-_.\s\]】)]|$))/i.test(name)) {
+      badges.push({ key: 'uncensored', text: '无码/破解', tone: 'amber' });
+    }
+
+    if (/(?:\b60\s*fps\b|\b59\.94\s*fps\b)/i.test(name)) badges.push({ key: '60fps', text: '60FPS', tone: 'tech' });
+    if (/(?:\bhevc\b|\bh\.?265\b|\bx265\b)/i.test(name)) badges.push({ key: 'hevc', text: 'HEVC', tone: 'tech' });
+    if (/(?:\biso\b|\bbdmv\b|原盘|\bblu-?ray\b|\bremux\b)/i.test(name)) badges.push({ key: 'disc', text: '原盘', tone: 'tech' });
+    if (/(?:\b8k\s*vr\b|\bvr\b)/i.test(name)) badges.push({ key: 'vr', text: 'VR', tone: 'tech' });
+
+    badges.push({ key: 'size', text: formatMagnetSize(candidate), tone: 'size' });
+
+    if (candidate && candidate.seeders !== undefined && candidate.seeders !== null && candidate.seeders !== '') {
+      const seeds = Math.max(0, Number(candidate.seeders) || 0);
+      const seedTone = seeds >= 30 ? 'seed-hot' : (seeds >= 5 ? 'seed-warm' : 'seed-cold');
+      badges.push({ key: 'seeders', text: `▲ ${seeds}`, tone: seedTone });
+    }
+
+    if (Number((candidate || {}).files) > 0) {
+      badges.push({ key: 'files', text: `${Number(candidate.files)} 文件`, tone: 'muted' });
+    }
+    return badges;
   }
 
   function isUncensoredJob(job) {
@@ -1762,22 +2278,9 @@
 
   function candidateBrief(candidate) {
     const hash = candidateHash(candidate);
+    const shortHash = hash ? `${hash.slice(0, 8)}…${hash.slice(-6)}` : '';
     return `${candidateSourceLabel(candidate.source)}｜${candidateResolution(candidate)}｜${formatMagnetSize(candidate)}`
-      + `${hash ? `｜${hash}` : ''}`;
-  }
-
-  function candidateSourceLabel(source) {
-    const value = String(source || '').trim();
-    return ({ sukebei: 'Sukebei', u9a9: 'U9A9', '123av': '123av' })[value.toLowerCase()]
-      || value || '未知来源';
-  }
-
-  function candidateSourceKey(source) {
-    return String(source || '').trim().toLowerCase();
-  }
-
-  function candidateSelectionKey(candidate) {
-    return String((candidate || {}).selection_key || '').trim().toLowerCase();
+      + `${shortHash ? `｜${shortHash}` : ''}`;
   }
 
   function formatBytes(value) {
@@ -1803,6 +2306,131 @@
     return `${rest} 秒`;
   }
 
+  function ensureModal() {
+    let modal = document.getElementById(modalId);
+    if (modal) return modal;
+
+    modal = markOwnUi(document.createElement('div'));
+    modal.id = modalId;
+    modal.style.display = 'none';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+
+    const dialog = taskCenterElement('div', 'stash-115-dialog');
+
+    // Row 1: Title + Segmented Mode Capsule + Close
+    const head = taskCenterElement('div', 'stash-115-head');
+    const titleEl = taskCenterElement('h3', '', '转存到 115');
+    const modesGroup = taskCenterElement('div', 'stash-115-modes');
+    modesGroup.setAttribute('role', 'group');
+    modesGroup.setAttribute('aria-label', '处理方式');
+    const btnMode115 = taskCenterElement('button', 'stash-115-mode active', '115 磁力转存');
+    btnMode115.type = 'button';
+    btnMode115.dataset.mode = '115';
+    const btnModeM3u8 = taskCenterElement('button', 'stash-115-mode', '抓取 M3U8 备用');
+    btnModeM3u8.type = 'button';
+    btnModeM3u8.dataset.mode = 'm3u8';
+    modesGroup.append(btnMode115, btnModeM3u8);
+
+    const closeBtn = taskCenterElement('button', 'btn btn-secondary', '关闭');
+    closeBtn.type = 'button';
+    closeBtn.dataset.close = '1';
+    head.append(titleEl, modesGroup, closeBtn);
+
+    // Row 2: Compact Dual-Line Filter & Summary Bar
+    const toolbar = taskCenterElement('div', 's115-modal-toolbar');
+    const metaRow = taskCenterElement('div', 's115-modal-meta-row');
+    const summaryEl = taskCenterElement('span', 'stash-115-summary stash-115-summary-phase', '正在创建任务…');
+    const canonicalEl = taskCenterElement('span', 'stash-115-canonical', '');
+    const filterEl = taskCenterElement('span', 'stash-115-filter', '');
+    const modeNoteEl = taskCenterElement('span', 'stash-115-mode-note', 'M3U8 模式只下载到指定本地目录，不自动刮削。');
+    modeNoteEl.hidden = true;
+    metaRow.append(summaryEl, canonicalEl, filterEl, modeNoteEl);
+
+    const filterRow = taskCenterElement('div', 's115-modal-filter-row');
+    const statusFiltersHost = taskCenterElement('div', 'stash-115-status-filters');
+    statusFiltersHost.setAttribute('role', 'group');
+    statusFiltersHost.setAttribute('aria-label', '按处理状态筛选');
+
+    const sourceTools = taskCenterElement('div', 'stash-115-source-tools');
+    sourceTools.setAttribute('role', 'group');
+    sourceTools.setAttribute('aria-label', '磁链来源筛选');
+    sourceTools.hidden = true;
+    [['all', '全部来源'], ['sukebei', 'Sukebei'], ['u9a9', 'U9A9']].forEach(([srcKey, srcLabel]) => {
+      const sBtn = taskCenterElement('button', 'stash-115-source-button', srcLabel);
+      sBtn.type = 'button';
+      sBtn.dataset.sourceFilter = srcKey;
+      sourceTools.appendChild(sBtn);
+    });
+    sourceTools.appendChild(taskCenterElement('span', 'stash-115-source-count', ''));
+    filterRow.append(statusFiltersHost, sourceTools);
+    toolbar.append(metaRow, filterRow);
+
+    // Body (60vh items viewport)
+    const body = taskCenterElement('div', 'stash-115-body');
+    const errorEl = taskCenterElement('div', 'stash-115-error', '');
+    const itemsEl = taskCenterElement('div', 'stash-115-items');
+    body.append(errorEl, itemsEl);
+
+    // Footer (Primary theme accent on [data-apply])
+    const foot = taskCenterElement('div', 'stash-115-foot');
+    const controls = taskCenterElement('div', 'stash-115-controls');
+    const mkCtrl = (attr, text, cls = 'btn btn-secondary') => {
+      const b = taskCenterElement('button', cls, text);
+      b.type = 'button';
+      b.setAttribute(`data-${attr}`, '1');
+      b.disabled = true;
+      return b;
+    };
+    controls.append(
+      mkCtrl('pause', '暂停'),
+      mkCtrl('resume', '继续'),
+      mkCtrl('retry', '重试失败'),
+      mkCtrl('cancel', '取消队列'),
+    );
+    const newBtn = taskCenterElement('button', 'btn btn-secondary', '重新扫描');
+    newBtn.type = 'button';
+    newBtn.dataset.new = '1';
+    const applyBtn = taskCenterElement('button', 'btn btn-primary s115-apply-btn', '直接转存到 115');
+    applyBtn.type = 'button';
+    applyBtn.dataset.apply = '1';
+    applyBtn.disabled = true;
+    foot.append(controls, newBtn, applyBtn);
+
+    dialog.append(head, toolbar, body, foot);
+    modal.appendChild(dialog);
+    document.body.appendChild(modal);
+
+    modal.addEventListener('click', event => {
+      if (event.target === modal) modal.style.display = 'none';
+    });
+    closeBtn.addEventListener('click', () => { modal.style.display = 'none'; });
+    newBtn.addEventListener('click', () => {
+      const info = modal._jobInfo;
+      if (!info) return;
+      localStorage.removeItem(storageKey(info.kind, info.id, info.mode || '115'));
+      activeJobId = '';
+      createJob(info.kind, info.id, info.extra, info.mode || '115');
+    });
+    modal.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
+      const info = modal._jobInfo;
+      const mode = button.dataset.mode;
+      if (!info || mode === (info.mode || '115')) return;
+      if (pollTimer) window.clearTimeout(pollTimer);
+      activeJobId = '';
+      createJob(info.kind, info.id, info.extra, mode);
+    }));
+    modal.querySelectorAll('[data-source-filter]').forEach(button => button.addEventListener('click', () => {
+      modal._sourceFilter = button.dataset.sourceFilter || 'all';
+      if (modal._currentJob) renderJob(modal._currentJob);
+    }));
+    applyBtn.addEventListener('click', applyJob);
+    ['pause', 'resume', 'cancel', 'retry'].forEach(action => {
+      modal.querySelector(`[data-${action}]`).addEventListener('click', () => controlJob(action));
+    });
+    return modal;
+  }
+
   function renderJob(job) {
     const modal = ensureModal();
     modal._currentJob = job;
@@ -1816,6 +2444,8 @@
     }
     refreshLibraryBadgesForSuccessfulItems(job);
     const summary = modal.querySelector('.stash-115-summary');
+    const statusFilters = modal.querySelector('.stash-115-status-filters');
+    const modeNote = modal.querySelector('.stash-115-mode-note');
     const error = modal.querySelector('.stash-115-error');
     const list = modal.querySelector('.stash-115-items');
     const apply = modal.querySelector('[data-apply]');
@@ -1830,6 +2460,8 @@
       button.classList.toggle('active', button.dataset.mode === mode);
     });
     modal.querySelector('.stash-115-canonical').style.display = mode === 'm3u8' ? 'none' : '';
+    if (modeNote) modeNote.hidden = mode !== 'm3u8';
+
     const sourceTools = modal.querySelector('.stash-115-source-tools');
     const sourceCounts = new Map();
     (job.items || []).forEach(item => (item.candidates || []).forEach(candidate => {
@@ -1845,48 +2477,46 @@
       button.disabled = !available;
     });
     sourceTools.querySelector('.stash-115-source-count').textContent = showSourceFilter
-      ? `Sukebei ${sourceCounts.get('sukebei') || 0} 条｜U9A9 ${sourceCounts.get('u9a9') || 0} 条`
+      ? `Sukebei ${sourceCounts.get('sukebei') || 0} · U9A9 ${sourceCounts.get('u9a9') || 0}`
       : '';
+
     const filterLine = modal.querySelector('.stash-115-filter');
     if (job.kind === 'selection') {
-      const selectedIds = JSON.parse(job.filter_json || '{}').scene_ids || [];
-      filterLine.textContent = `仅处理本次勾选的 ${selectedIds.length} 部影片，不包含当前筛选中的其他影片。`;
+      try {
+        const selectedIds = JSON.parse(job.filter_json || '{}').scene_ids || [];
+        filterLine.textContent = `勾选快照：${selectedIds.length} 部`;
+      } catch (_) { filterLine.textContent = ''; }
     } else if (job.kind === 'filter') {
       try {
         const savedFilter = JSON.parse(job.filter_json || '{}');
-        filterLine.textContent = `任务创建时的筛选快照：搜索“${savedFilter.q || ''}”｜高级条件 ${Object.keys(savedFilter.scene_filter || {}).length} 项`;
+        filterLine.textContent = `筛选快照：“${savedFilter.q || '全部'}”｜条件 ${Object.keys(savedFilter.scene_filter || {}).length} 项`;
       } catch (_) { filterLine.textContent = ''; }
     } else {
       filterLine.textContent = '';
     }
+
     const phase = ({
       queued: '排队等待', collecting: '正在读取 Stash 全部分页',
       preview: mode === 'm3u8' ? '正在解析 M3U8' : '正在解析磁力',
       ready: '预览完成，等待确认', running: mode === 'm3u8' ? '正在抓取 M3U8' : '正在单次提交 115',
       completed: '本队列处理完成', failed: '队列失败', paused: '已暂停', cancelled: '已取消',
     })[job.phase] || job.phase;
-    const phaseLine = document.createElement('div');
-    phaseLine.textContent = `${phase}｜Stash 共 ${job.total || 0} 部`
+    summary.textContent = `${phase}｜共 ${job.total || 0} 部`
       + (counts.index_pending ? `｜后台补全 ${counts.index_pending}` : '');
-    const statusFilters = document.createElement('div');
-    statusFilters.className = 'stash-115-status-filters';
-    statusFilters.setAttribute('role', 'group');
-    statusFilters.setAttribute('aria-label', '按处理状态筛选');
-    const statusDefinitions = [
+
+    statusFilters.replaceChildren();
+    [
       ['processed', '已处理', job.processed || 0],
       ['ready', mode === 'm3u8' ? '可抓取' : '可转存', counts.ready || 0],
       ['success', '成功', counts.success || 0],
       ['failed', '失败', counts.failed || 0],
       ['skipped', '跳过', counts.skipped || 0],
       ['cancelled', '取消', counts.cancelled || 0],
-    ];
-    statusDefinitions.forEach(([status, label, count]) => {
-      const button = document.createElement('button');
+    ].forEach(([status, label, count]) => {
+      const button = taskCenterElement('button', 'stash-115-status-button', `${label} ${count}`);
       button.type = 'button';
-      button.className = 'stash-115-status-button';
       button.dataset.statusFilter = status;
       button.classList.toggle('active', modal._statusFilter === status);
-      button.textContent = `${label} ${count}`;
       button.title = modal._statusFilter === status ? `取消${label}筛选，显示全部项目` : `仅显示${label}项目`;
       button.onclick = () => {
         modal._statusFilter = modal._statusFilter === status ? 'all' : status;
@@ -1894,7 +2524,7 @@
       };
       statusFilters.appendChild(button);
     });
-    summary.replaceChildren(phaseLine, statusFilters);
+
     error.textContent = job.error || '';
     apply.disabled = !(job.phase === 'ready' && (counts.ready || 0) > 0) || (counts.index_pending || 0) > 0;
     apply.textContent = counts.index_pending && job.operation !== 'apply'
@@ -1907,54 +2537,51 @@
     modal.querySelector('[data-cancel]').disabled = ['completed', 'cancelled'].includes(job.phase);
     const retryableFailure = (counts.failed || 0) > 0 || (job.operation === 'preview' && job.phase === 'failed');
     modal.querySelector('[data-retry]').disabled = !['ready', 'completed', 'failed'].includes(job.phase) || !retryableFailure;
+
     list.replaceChildren();
     const processedStatuses = new Set(['ready', 'success', 'failed', 'skipped', 'cancelled', 'index_pending']);
     const visibleItems = (job.items || []).filter(item => (
       modal._statusFilter === 'all'
       || (modal._statusFilter === 'processed' ? processedStatuses.has(item.status) : item.status === modal._statusFilter)
     ));
+
     visibleItems.slice(0, 300).forEach(item => {
-      const row = document.createElement('div');
-      row.className = 'stash-115-item';
-      const title = document.createElement('div');
-      const itemStatus = mode === 'm3u8' && item.status === 'transferring' ? '抓取中' : statusText(item.status);
-      title.textContent = `[${itemStatus}] ${item.code || item.scene_id}｜${item.title || ''}｜${item.message || ''}`;
-      row.appendChild(title);
-      if (item.url) {
-        if (isSafeHttpUrl(item.url)) {
-          const link = document.createElement('a');
-          link.href = String(item.url).trim();
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.textContent = item.url;
-          row.appendChild(link);
-        } else {
-          const plainUrl = document.createElement('span');
-          plainUrl.textContent = String(item.url);
-          row.appendChild(plainUrl);
-        }
+      const row = taskCenterElement('div', 'stash-115-item');
+      const headLine = taskCenterElement('div', 's115-item-head');
+      const itemStatusText = mode === 'm3u8' && item.status === 'transferring' ? '抓取中' : statusText(item.status);
+      const statusPill = taskCenterElement('span', 's115-item-status', itemStatusText);
+      statusPill.dataset.status = item.status || '';
+      headLine.appendChild(statusPill);
+      headLine.appendChild(taskCenterElement('strong', '', String(item.code || item.scene_id || '')));
+      if (item.title) headLine.appendChild(taskCenterElement('span', '', item.title));
+      if (item.message) headLine.appendChild(taskCenterElement('span', 'stash-115-mode-note', `· ${item.message}`));
+      if (item.url && isSafeHttpUrl(item.url)) {
+        const itemLink = taskCenterElement('a', 's115-cand-btn', '详情源 ↗');
+        itemLink.href = String(item.url).trim();
+        itemLink.target = '_blank';
+        itemLink.rel = 'noopener noreferrer';
+        headLine.appendChild(itemLink);
       }
+      row.appendChild(headLine);
+
       const progress = item.progress || {};
       if (mode === 'm3u8' && (progress.downloaded_bytes || progress.elapsed_seconds || progress.updated_at)) {
-        const progressLine = document.createElement('div');
-        progressLine.className = 'stash-115-progress';
-        progressLine.textContent = `下载进度：已写入 ${formatBytes(progress.downloaded_bytes)}`
-          + `｜已运行 ${formatElapsed(progress.elapsed_seconds)}`
-          + `｜当前流：${progress.candidate_name || '未知'}`;
-        row.appendChild(progressLine);
+        row.appendChild(taskCenterElement(
+          'div',
+          'stash-115-progress',
+          `下载进度：已写入 ${formatBytes(progress.downloaded_bytes)}｜已运行 ${formatElapsed(progress.elapsed_seconds)}｜当前流：${progress.candidate_name || '未知'}`,
+        ));
       }
+
       if (mode === 'm3u8' && (item.candidates || []).length) {
         const details = document.createElement('details');
         details.open = job.kind === 'scene';
-        const caption = document.createElement('summary');
-        caption.textContent = `${item.candidates.length} 个 M3U8 视频流｜请选择要抓取的一条`;
-        details.appendChild(caption);
-        const selectionSummary = document.createElement('div');
-        selectionSummary.className = 'stash-115-selection-summary';
+        details.appendChild(taskCenterElement('summary', '', `${item.candidates.length} 个 M3U8 视频流｜请选择要抓取的一条`));
+        const selectionSummary = taskCenterElement('div', 'stash-115-selection-summary');
         details.appendChild(selectionSummary);
         const itemKey = String(item.id ?? item.scene_id);
-        const initialCandidate = item.candidates.find(candidate => candidateSelectionKey(candidate) === String(item.selected_hash || '').toLowerCase())
-          || item.candidates.find(candidate => candidateSelectionKey(candidate) === modal._candidateSelections.get(itemKey))
+        const initialCandidate = item.candidates.find(c => candidateSelectionKey(c) === String(item.selected_hash || '').toLowerCase())
+          || item.candidates.find(c => candidateSelectionKey(c) === modal._candidateSelections.get(itemKey))
           || item.candidates[0];
         const initialKey = candidateSelectionKey(initialCandidate);
         if (initialKey) modal._candidateSelections.set(itemKey, initialKey);
@@ -1963,8 +2590,7 @@
           : '当前没有可选择的视频流';
         const selectionLocked = job.operation === 'apply' || job.phase !== 'ready';
         item.candidates.forEach((candidate, index) => {
-          const stream = document.createElement('div');
-          stream.className = 'stash-115-m3u8 stash-115-candidate';
+          const stream = taskCenterElement('div', 'stash-115-m3u8 stash-115-candidate');
           const selectionKey = candidateSelectionKey(candidate);
           const radio = document.createElement('input');
           radio.type = 'radio';
@@ -1973,90 +2599,85 @@
           radio.disabled = !selectionKey || selectionLocked;
           radio.checked = Boolean(selectionKey) && selectionKey === modal._candidateSelections.get(itemKey);
           radio.setAttribute('aria-label', `选择第 ${candidate.episode || index + 1} 条 M3U8 视频流`);
-          const body = document.createElement('div');
-          body.className = 'stash-115-candidate-body';
-          const head = document.createElement('div');
-          head.className = 'stash-115-candidate-head';
+          const cBody = taskCenterElement('div', 'stash-115-candidate-body');
+          const cHead = taskCenterElement('div', 'stash-115-candidate-head');
           const streamName = candidate.name || `第 ${candidate.episode || index + 1} 条视频流`;
-          [`第 ${candidate.episode || index + 1} 条`, streamName, candidate.source || '123av']
-            .forEach(text => {
-              const chip = document.createElement('span');
-              chip.className = 'stash-115-candidate-chip';
-              chip.textContent = text;
-              head.appendChild(chip);
-            });
-          body.appendChild(head);
-          if (candidate.url) {
-            if (isSafeHttpUrl(candidate.url)) {
-              const sourceLink = document.createElement('a');
-              sourceLink.href = String(candidate.url).trim();
-              sourceLink.target = '_blank';
-              sourceLink.rel = 'noopener noreferrer';
-              sourceLink.textContent = '打开 123av 播放器';
-              body.appendChild(sourceLink);
-            } else {
-              const sourceText = document.createElement('span');
-              sourceText.textContent = String(candidate.url);
-              body.appendChild(sourceText);
-            }
-          }
+          [
+            ['source', candidate.source || '123av'],
+            ['res-1080', `第 ${candidate.episode || index + 1} 条`],
+            ['tech', streamName],
+          ].forEach(([tone, txt]) => {
+            const b = taskCenterElement('span', 's115-cand-badge', txt);
+            b.dataset.tone = tone;
+            cHead.appendChild(b);
+          });
+          cBody.appendChild(cHead);
+
+          const cLinks = taskCenterElement('div', 'stash-115-candidate-links');
+          const playlist = taskCenterElement('code', 'stash-115-candidate-magnet', candidate.stream || '');
+          playlist.hidden = true;
           if (candidate.stream) {
-            const playlist = document.createElement('code');
-            playlist.className = 'stash-115-candidate-magnet';
-            playlist.textContent = candidate.stream;
-            body.appendChild(playlist);
+            const toggleStreamBtn = taskCenterElement('button', 's115-cand-btn', '展开流地址');
+            toggleStreamBtn.type = 'button';
+            toggleStreamBtn.addEventListener('click', () => {
+              playlist.hidden = !playlist.hidden;
+              toggleStreamBtn.textContent = playlist.hidden ? '展开流地址' : '收起流地址';
+            });
+            cLinks.appendChild(toggleStreamBtn);
           }
+          if (candidate.url && isSafeHttpUrl(candidate.url)) {
+            const sourceLink = taskCenterElement('a', 's115-cand-btn', '源站播放器 ↗');
+            sourceLink.href = String(candidate.url).trim();
+            sourceLink.target = '_blank';
+            sourceLink.rel = 'noopener noreferrer';
+            cLinks.appendChild(sourceLink);
+          }
+          cBody.append(cLinks, playlist);
           radio.addEventListener('change', () => {
             if (!radio.checked || !selectionKey) return;
             modal._candidateSelections.set(itemKey, selectionKey);
-            details.querySelectorAll('.stash-115-m3u8').forEach(option => {
-              option.classList.toggle('selected', option.contains(radio));
-            });
+            details.querySelectorAll('.stash-115-m3u8').forEach(opt => opt.classList.toggle('selected', opt.contains(radio)));
             selectionSummary.textContent = `当前选择：第 ${candidate.episode || index + 1} 条｜${streamName}`;
           });
-          stream.appendChild(radio);
-          stream.appendChild(body);
+          stream.append(radio, cBody);
           stream.classList.toggle('selected', radio.checked);
           details.appendChild(stream);
         });
         row.appendChild(details);
       } else if ((item.candidates || []).length) {
         const allCandidates = item.candidates || [];
-        const filteredCandidates = modal._sourceFilter === 'all' ? allCandidates : allCandidates.filter(candidate => (
-          candidateSourceKey(candidate.source) === modal._sourceFilter
-        ));
+        const filteredCandidates = modal._sourceFilter === 'all'
+          ? allCandidates
+          : allCandidates.filter(c => candidateSourceKey(c.source) === modal._sourceFilter);
         const details = document.createElement('details');
         details.open = job.kind === 'scene';
-        const caption = document.createElement('summary');
-        caption.textContent = modal._sourceFilter === 'all'
-          ? `${allCandidates.length} 条磁链｜请选择要转存的一条`
-          : `${candidateSourceLabel(modal._sourceFilter)} ${filteredCandidates.length} 条磁链`
-            + `｜全部来源共 ${allCandidates.length} 条`;
-        details.appendChild(caption);
-        const selectionSummary = document.createElement('div');
-        selectionSummary.className = 'stash-115-selection-summary';
+        details.appendChild(taskCenterElement(
+          'summary',
+          '',
+          modal._sourceFilter === 'all'
+            ? `${allCandidates.length} 条候选磁链｜点击展开切换片源`
+            : `${candidateSourceLabel(modal._sourceFilter)} ${filteredCandidates.length} 条磁链（共 ${allCandidates.length} 条）`,
+        ));
+        const selectionSummary = taskCenterElement('div', 'stash-115-selection-summary');
         details.appendChild(selectionSummary);
+
         const itemKey = String(item.id ?? item.scene_id);
         const candidates = orderedCandidates(job, filteredCandidates);
-        const rememberedHash = modal._candidateSelections.get(itemKey)
-          || String(item.selected_hash || '').toLowerCase();
-        const rememberedCandidate = allCandidates.find(candidate => candidateHash(candidate) === rememberedHash);
+        const rememberedHash = modal._candidateSelections.get(itemKey) || String(item.selected_hash || '').toLowerCase();
+        const rememberedCandidate = allCandidates.find(c => candidateHash(c) === rememberedHash);
         const defaultCandidate = orderedCandidates(job, allCandidates)[0];
         const initialCandidate = rememberedCandidate || (!rememberedHash ? defaultCandidate : null);
         const initialHash = candidateHash(initialCandidate);
         if (initialHash) modal._candidateSelections.set(itemKey, initialHash);
-        const initialVisible = initialCandidate && candidates.some(candidate => (
-          candidateHash(candidate) === initialHash
-        ));
+        const initialVisible = initialCandidate && candidates.some(c => candidateHash(c) === initialHash);
         selectionSummary.textContent = initialCandidate
-          ? `当前选择：${candidateBrief(initialCandidate)}`
-            + (initialVisible ? '' : '（未显示在当前来源筛选中）')
+          ? `当前选择：${candidateBrief(initialCandidate)}${initialVisible ? '' : '（未显示在当前来源筛选中）'}`
           : rememberedHash
-            ? `当前来源没有已选磁链；已选 ${rememberedHash} 保持不变，可切换来源查看`
+            ? `当前来源无已选磁链；已保持原选择 ${rememberedHash.slice(0, 10)}…`
             : '当前来源没有候选；请切换来源查看';
+
         candidates.forEach(candidate => {
-          const magnet = document.createElement('div');
-          magnet.className = 'stash-115-magnets stash-115-candidate';
+          const magnetCard = taskCenterElement('div', 'stash-115-magnets stash-115-candidate');
           const hash = candidateHash(candidate);
           const radio = document.createElement('input');
           radio.type = 'radio';
@@ -2065,82 +2686,76 @@
           radio.disabled = !hash;
           radio.checked = Boolean(hash) && hash === modal._candidateSelections.get(itemKey);
           radio.setAttribute('aria-label', `选择 ${candidateBrief(candidate)}`);
-          const body = document.createElement('div');
-          body.className = 'stash-115-candidate-body';
-          const head = document.createElement('div');
-          head.className = 'stash-115-candidate-head';
-          [candidateSourceLabel(candidate.source), candidateResolution(candidate), formatMagnetSize(candidate)]
-            .concat((candidate.seeders !== undefined ? [`做种 ${candidate.seeders}`] : []))
-            .concat((Number(candidate.files) > 0 ? [`${candidate.files} 个文件`] : []))
-            .forEach(text => {
-              const chip = document.createElement('span');
-              chip.className = 'stash-115-candidate-chip';
-              chip.textContent = text;
-              head.appendChild(chip);
+
+          const cBody = taskCenterElement('div', 'stash-115-candidate-body');
+          const cHead = taskCenterElement('div', 'stash-115-candidate-head');
+          extractCandidateBadges(candidate).forEach(badge => {
+            const chip = taskCenterElement('span', 's115-cand-badge', badge.text);
+            chip.dataset.tone = badge.tone;
+            chip.dataset.badgeKey = badge.key;
+            cHead.appendChild(chip);
+          });
+          cBody.appendChild(cHead);
+          cBody.appendChild(taskCenterElement('div', 'stash-115-candidate-name', candidate.name || '未命名磁链'));
+
+          const magnetCode = taskCenterElement('code', 'stash-115-candidate-magnet', candidate.magnet || '磁力链接缺失');
+          magnetCode.hidden = true;
+
+          const links = taskCenterElement('div', 'stash-115-candidate-links');
+          if (candidate.magnet) {
+            const copyBtn = taskCenterElement('button', 's115-cand-btn', '复制磁链');
+            copyBtn.type = 'button';
+            copyBtn.dataset.copyMagnet = '1';
+            copyBtn.addEventListener('click', event => {
+              event.stopPropagation();
+              copyTextWithFeedback(candidate.magnet, copyBtn, '复制磁链');
             });
-          body.appendChild(head);
-          const name = document.createElement('div');
-          name.className = 'stash-115-candidate-name';
-          name.textContent = candidate.name || '未命名磁链';
-          body.appendChild(name);
-          const magnetText = document.createElement('code');
-          magnetText.className = 'stash-115-candidate-magnet';
-          magnetText.textContent = candidate.magnet || '磁力链接缺失';
-          body.appendChild(magnetText);
-          const links = document.createElement('div');
-          links.className = 'stash-115-candidate-links';
-          if (candidate.url) {
-            if (isSafeHttpUrl(candidate.url)) {
-              const sourceLink = document.createElement('a');
-              sourceLink.href = String(candidate.url).trim();
-              sourceLink.target = '_blank';
-              sourceLink.rel = 'noopener noreferrer';
-              sourceLink.textContent = '打开来源页面';
-              links.appendChild(sourceLink);
-            } else {
-              const sourceText = document.createElement('span');
-              sourceText.textContent = String(candidate.url);
-              links.appendChild(sourceText);
-            }
+            const toggleBtn = taskCenterElement('button', 's115-cand-btn', '展开磁链');
+            toggleBtn.type = 'button';
+            toggleBtn.dataset.toggleMagnet = '1';
+            toggleBtn.addEventListener('click', event => {
+              event.stopPropagation();
+              magnetCode.hidden = !magnetCode.hidden;
+              toggleBtn.textContent = magnetCode.hidden ? '展开磁链' : '收起磁链';
+            });
+            links.append(copyBtn, toggleBtn);
+          }
+          if (candidate.url && isSafeHttpUrl(candidate.url)) {
+            const sourceLink = taskCenterElement('a', 's115-cand-btn', '源站 ↗');
+            sourceLink.href = String(candidate.url).trim();
+            sourceLink.target = '_blank';
+            sourceLink.rel = 'noopener noreferrer';
+            links.appendChild(sourceLink);
           }
           if (hash) {
-            const hashText = document.createElement('span');
-            hashText.textContent = `infoHash: ${hash}`;
-            links.appendChild(hashText);
+            const hashSpan = taskCenterElement('span', 's115-cand-hash', `Hash: ${hash.slice(0, 8)}…${hash.slice(-6)}`);
+            hashSpan.title = `infoHash: ${hash}`;
+            links.appendChild(hashSpan);
           }
-          body.appendChild(links);
-          magnet.appendChild(radio);
-          magnet.appendChild(body);
+          cBody.append(links, magnetCode);
+          magnetCard.append(radio, cBody);
           radio.addEventListener('change', () => {
             if (!radio.checked) return;
             modal._candidateSelections.set(itemKey, hash);
-            details.querySelectorAll('.stash-115-candidate').forEach(option => {
-              option.classList.toggle('selected', option.contains(radio));
-            });
+            details.querySelectorAll('.stash-115-candidate').forEach(opt => opt.classList.toggle('selected', opt.contains(radio)));
             selectionSummary.textContent = `当前选择：${candidateBrief(candidate)}`;
           });
-          magnet.classList.toggle('selected', radio.checked);
-          details.appendChild(magnet);
+          magnetCard.classList.toggle('selected', radio.checked);
+          details.appendChild(magnetCard);
         });
         row.appendChild(details);
       }
+
       if (item.output_path) {
-        const output = document.createElement('div');
-        output.className = 'stash-115-output';
-        output.textContent = `已保存文件：\n${item.output_path}`;
-        row.appendChild(output);
+        row.appendChild(taskCenterElement('div', 'stash-115-output', `已保存文件：\n${item.output_path}`));
       }
       list.appendChild(row);
     });
+
     if (visibleItems.length > 300) {
-      const more = document.createElement('div');
-      more.textContent = `当前筛选有 ${visibleItems.length} 条，仅显示前 300 条，后台仍会处理完整队列。`;
-      list.appendChild(more);
+      list.appendChild(taskCenterElement('div', 'stash-115-item', `当前筛选有 ${visibleItems.length} 条，仅显示前 300 条，后台仍会处理完整队列。`));
     } else if (!visibleItems.length) {
-      const empty = document.createElement('div');
-      empty.className = 'stash-115-item';
-      empty.textContent = '当前状态没有影片；再次点击状态按钮可显示全部。';
-      list.appendChild(empty);
+      list.appendChild(taskCenterElement('div', 'stash-115-item', '当前筛选状态没有条目；再次点击上方状态胶囊可恢复全部。'));
     }
   }
 
@@ -2212,8 +2827,7 @@
       const payload = await fetchJson('/api/canonical-status');
       const value = payload.canonical || {};
       const scope = value.source_full_complete ? '全量索引' : '部分索引';
-      target.textContent = `本地去重（${scope}）：主条目 ${value.canonical_films || 0}`
-        + `｜版本 ${value.version_records || 0}｜待复核 ${value.review_groups || 0}`;
+      target.textContent = `去重（${scope}）：主条目 ${value.canonical_films || 0}｜版本 ${value.version_records || 0}`;
     } catch (_) {
       target.textContent = '';
     }
@@ -2235,6 +2849,28 @@
     } else {
       await createJob(kind, id, extra, mode);
     }
+  }
+
+  async function openJobById(job) {
+    if (!job || !job.id) return;
+    closeActiveSettingsHelp();
+    const mode = job.mode === 'm3u8' ? 'm3u8' : '115';
+    const modal = ensureModal();
+    modal.style.display = 'flex';
+    modal._jobInfo = {
+      kind: job.kind || 'scene',
+      id: job.entity_id || job.id,
+      extra: null,
+      mode,
+    };
+    modal.querySelectorAll('[data-mode]').forEach(button => {
+      if (button.dataset.mode === 'm3u8') button.hidden = !uiFeatures.m3u8_enabled;
+      button.classList.toggle('active', button.dataset.mode === mode);
+    });
+    modal.querySelector('.stash-115-summary').textContent = '正在加载任务队列…';
+    modal.querySelector('.stash-115-error').textContent = '';
+    loadCanonicalStatus();
+    await pollJob(job.id);
   }
 
   async function applyJob() {
@@ -2298,14 +2934,7 @@
     if (!sceneIds.length) return;
     await openJob('selection', sceneIds.join(','), false, { scene_ids: sceneIds });
   }
-
-  function taskCenterElement(tag, className, text = '') {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    element.textContent = text;
-    return element;
-  }
-
+  /* Section 04 · Top Navbar Controls & App Workbench Shell (#stash-task-center-modal) */
   function taskCenterNumber(value) {
     return (Number(value) || 0).toLocaleString('zh-CN');
   }
@@ -2331,11 +2960,25 @@
     })[job.phase] || [job.phase || '未知', ''];
   }
 
+  function taskCenterJobBucket(job) {
+    if (['collecting', 'preview', 'running', 'applying', 'queued'].includes(job.phase)) return 'active';
+    if (['ready', 'paused'].includes(job.phase)) return 'waiting';
+    if (job.phase === 'failed' || ((job.counts && job.counts.failed) || 0) > 0) return 'failed';
+    return 'done';
+  }
+
   function taskCenterPostStatus(job) {
     if (job.status === 'completed') return ['已完成', 'success'];
     if (job.status === 'failed') return ['失败', 'failed'];
     if (job.status === 'processing') return ['执行中', 'active'];
     return ['等待中', 'waiting'];
+  }
+
+  function taskCenterPostBucket(job) {
+    if (job.status === 'processing') return 'active';
+    if (job.status === 'failed') return 'failed';
+    if (job.status === 'completed') return 'done';
+    return 'waiting';
   }
 
   function taskCenterJobTitle(job) {
@@ -2362,13 +3005,13 @@
     privacyMode = Boolean(enabled);
     document.documentElement.classList.toggle('stash-privacy-mode', privacyMode);
     if (persist) {
-      try { window.localStorage.setItem(privacyModeStorageKey, privacyMode ? '1' : '0'); } catch (_) { /* Storage can be unavailable. */ }
+      try { window.localStorage.setItem(privacyModeStorageKey, privacyMode ? '1' : '0'); } catch (_) {}
     }
     updatePrivacyModeUi();
   }
 
   function createPrivacyModeSlot() {
-    const slot = taskCenterElement('div', `nav-utility nav-link ${privacyModeSlotClass}`);
+    const slot = markOwnUi(taskCenterElement('div', `nav-utility nav-link ${privacyModeSlotClass}`));
     const button = taskCenterElement('button', 'minimal stash-privacy-mode-toggle btn btn-primary');
     button.type = 'button';
     button.appendChild(taskCenterElement('span', 'stash-privacy-mode-label', '隐私'));
@@ -2397,6 +3040,7 @@
         slot = createPrivacyModeSlot();
         link.insertAdjacentElement('beforebegin', slot);
       }
+      markOwnUi(slot);
       activeSlots.add(slot);
     });
     document.querySelectorAll(`.${privacyModeSlotClass}`).forEach(slot => {
@@ -2409,40 +3053,46 @@
     updatePrivacyModeUi();
   }
 
-  function taskCenterCanControl(job, action) {
-    if (action === 'pause') return ['queued', 'collecting', 'preview', 'running'].includes(job.phase);
-    if (action === 'resume') return job.phase === 'paused';
-    if (action === 'cancel') return !['completed', 'cancelled'].includes(job.phase);
-    return false;
+  function installPluginSettingsShortcut() {
+    const isPluginsPage = window.location.pathname.startsWith('/settings')
+      && (window.location.search.includes('tab=plugins') || Boolean(document.getElementById('plugins-page')));
+    const existing = document.getElementById(pluginSettingsShortcutId);
+    if (!isPluginsPage) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing && existing.isConnected) return;
+    const host = document.getElementById('plugins-page')
+      || document.querySelector('.setting-section')
+      || document.querySelector('.settings-container');
+    if (!host) return;
+    const bar = markOwnUi(taskCenterElement('div', ''));
+    bar.id = pluginSettingsShortcutId;
+    const info = taskCenterElement('div', '', 'Stash-115 工作台（115 离线转存 / 三源影院播放 / M3U8 抓取 / JHS 五态协同 / 6 组 56 项热重载配置）');
+    const actions = taskCenterElement('div', 's115-shortcut-actions');
+    const monBtn = taskCenterElement('button', 'btn btn-secondary', '任务总览');
+    monBtn.type = 'button';
+    monBtn.addEventListener('click', () => openTaskCenter('tasks'));
+    const setBtn = taskCenterElement('button', 'btn btn-primary', '打开 Stash-115 系统设置');
+    setBtn.type = 'button';
+    setBtn.addEventListener('click', () => openTaskCenter('settings'));
+    actions.append(monBtn, setBtn);
+    bar.append(info, actions);
+    host.insertAdjacentElement('afterbegin', bar);
   }
 
-  async function taskCenterControlJob(job, action, buttons) {
-    if (action === 'cancel' && !window.confirm('确认取消此任务？正在提交的项目会先完成核验，未开始的项目不会提交。')) return;
-    const modal = ensureTaskCenterModal();
-    modal.querySelector('.stash-task-center-error').textContent = '';
-    buttons.forEach(button => { button.disabled = true; });
-    try {
-      const payload = await fetchJson(`/api/batches/${encodeURIComponent(job.id)}/${action}`, { method: 'POST', body: '{}' });
-      const updated = payload.job || {};
-      if (taskCenterPayload && Array.isArray(taskCenterPayload.jobs)) {
-        const index = taskCenterPayload.jobs.findIndex(item => item.id === job.id);
-        if (index >= 0) {
-          const current = taskCenterPayload.jobs[index];
-          taskCenterPayload.jobs[index] = {
-            ...current,
-            phase: updated.phase || current.phase,
-            error: updated.error ?? current.error,
-            updated_at: updated.updated_at || current.updated_at,
-            counts: updated.counts || current.counts || {},
-          };
-        }
-        renderTaskCenter(taskCenterPayload);
-      }
-      scheduleTaskCenterRefresh();
-    } catch (error) {
-      modal.querySelector('.stash-task-center-error').textContent = error.message;
-      buttons.forEach(button => { button.disabled = !taskCenterCanControl(job, button.dataset.taskAction); });
-    }
+  function updateWorkbenchServiceStatusPill() {
+    const modal = document.getElementById(taskCenterModalId);
+    if (!modal) return;
+    const pill = modal.querySelector('[data-wb-status-pill]');
+    if (!pill) return;
+    const meta = (settingsState && settingsState.meta) || {};
+    const shadow = Boolean(meta.forced_shadow_mode || meta.shadow_readonly || uiFeatures.shadow_readonly);
+    pill.classList.toggle('is-shadow', shadow);
+    pill.textContent = shadow ? '影子只读锁定' : '服务在线';
+    pill.title = shadow
+      ? '当前处于影子只读保护模式：所有外部写操作已被安全拦截'
+      : 'Stash-115 扩展服务运行正常，支持 1 秒热重载';
   }
 
   async function loadUiBootstrap(force = false) {
@@ -2484,6 +3134,7 @@
         if (Object.values(shortcutTagIds).some(v => !v)) {
           resolveShortcutTagsViaGraphql();
         }
+        updateWorkbenchServiceStatusPill();
         scheduleInstall();
       })
       .catch(error => {
@@ -2499,37 +3150,268 @@
     return uiBootstrapPending;
   }
 
+  function taskCenterCanControl(job, action) {
+    if (action === 'pause') return ['queued', 'collecting', 'preview', 'running'].includes(job.phase);
+    if (action === 'resume') return job.phase === 'paused';
+    if (action === 'cancel') return !['completed', 'cancelled'].includes(job.phase);
+    return false;
+  }
+
+  async function taskCenterControlJob(job, action, buttons) {
+    if (action === 'cancel' && !window.confirm('确认取消此任务？正在提交的项目会先完成核验，未开始的项目不会提交。')) return;
+    const modal = ensureTaskCenterModal();
+    modal.querySelector('.stash-task-center-error').textContent = '';
+    buttons.forEach(button => { if (button.dataset.taskAction !== 'open-modal') button.disabled = true; });
+    try {
+      const payload = await fetchJson(`/api/batches/${encodeURIComponent(job.id)}/${action}`, { method: 'POST', body: '{}' });
+      const updated = payload.job || {};
+      if (taskCenterPayload && Array.isArray(taskCenterPayload.jobs)) {
+        const index = taskCenterPayload.jobs.findIndex(item => item.id === job.id);
+        if (index >= 0) {
+          const current = taskCenterPayload.jobs[index];
+          taskCenterPayload.jobs[index] = {
+            ...current,
+            phase: updated.phase || current.phase,
+            error: updated.error ?? current.error,
+            updated_at: updated.updated_at || current.updated_at,
+            counts: updated.counts || current.counts || {},
+          };
+        }
+        renderTaskCenter(taskCenterPayload);
+      }
+      scheduleTaskCenterRefresh();
+    } catch (error) {
+      modal.querySelector('.stash-task-center-error').textContent = error.message;
+      buttons.forEach(button => {
+        if (button.dataset.taskAction !== 'open-modal') {
+          button.disabled = !taskCenterCanControl(job, button.dataset.taskAction);
+        }
+      });
+    }
+  }
+
+  function updateWorkbenchHeaderTitle() {
+    const modal = document.getElementById(taskCenterModalId);
+    if (!modal) return;
+    const titleEl = modal.querySelector('[data-wb-head-title]');
+    const subEl = modal.querySelector('[data-wb-head-sub]');
+    const footer = modal.querySelector('.s115-wb-footer');
+    const q = settingsSearchQuery.trim();
+    if (q) {
+      if (titleEl) titleEl.textContent = '跨分组设置检索';
+      if (subEl) subEl.textContent = `在全部 6 组 56 项配置中实时匹配“${q}”`;
+      if (footer) footer.hidden = false;
+      return;
+    }
+    if (taskCenterActiveTab === 'tasks') {
+      if (titleEl) titleEl.textContent = '任务总览';
+      if (subEl) subEl.textContent = '实时监控 115 离线队列、M3U8 无损抓取、磁链索引预热与自动后处理';
+      if (footer) footer.hidden = true;
+    } else {
+      const grp = SETTINGS_GROUPS.find(g => g.key === activeSettingsGroup) || SETTINGS_GROUPS[0];
+      if (titleEl) titleEl.textContent = grp.label;
+      if (subEl) subEl.textContent = grp.desc;
+      if (footer) footer.hidden = false;
+    }
+  }
+
   function ensureTaskCenterModal() {
     let modal = document.getElementById(taskCenterModalId);
     if (modal) return modal;
-    modal = document.createElement('div');
+
+    modal = markOwnUi(document.createElement('div'));
     modal.id = taskCenterModalId;
-    modal.innerHTML = `
-      <div class="stash-task-center-dialog" role="dialog" aria-modal="true" aria-label="Stash 任务中心">
-        <div class="stash-task-center-head">
-          <h3>Stash 任务中心</h3>
-          <div class="stash-task-center-tabs" role="tablist">
-            <button type="button" class="stash-task-center-tab active" data-task-tab="tasks" role="tab">任务监控</button>
-            <button type="button" class="stash-task-center-tab" data-task-tab="settings" role="tab">系统设置</button>
-          </div>
-          <button type="button" data-task-refresh>刷新</button>
-          <button type="button" data-task-close>关闭</button>
-        </div>
-        <div class="stash-task-center-body">
-          <div class="stash-task-center-error"></div>
-          <div class="stash-task-center-content" data-tab-panel="tasks"></div>
-          <div class="stash-task-center-settings" data-tab-panel="settings" hidden></div>
-        </div>
-      </div>`;
+
+    const dialog = taskCenterElement('div', 'stash-task-center-dialog');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', 'Stash-115 工作台');
+
+    // Left Frosted Sidebar
+    const sidebar = taskCenterElement('aside', 's115-wb-sidebar');
+    const brand = taskCenterElement('div', 's115-wb-brand');
+    const brandTitle = taskCenterElement('div', 's115-wb-brand-title');
+    brandTitle.append(createSvgIcon('bolt', 16), taskCenterElement('span', '', 'Stash-115 工作台'));
+    const statusPill = taskCenterElement('span', 's115-wb-status-pill', '服务在线');
+    statusPill.dataset.wbStatusPill = '1';
+    brand.append(brandTitle, statusPill);
+
+    const navScroll = taskCenterElement('div', 's115-wb-nav-scroll');
+
+    const monSection = taskCenterElement('div', 's115-wb-nav-section');
+    monSection.appendChild(taskCenterElement('div', 's115-wb-nav-heading', '监控中心'));
+    const tasksNavBtn = taskCenterElement('button', 's115-wb-nav-item active');
+    tasksNavBtn.type = 'button';
+    tasksNavBtn.dataset.wbNav = 'tasks';
+    tasksNavBtn.dataset.taskTab = 'tasks';
+    const tasksNavBadge = taskCenterElement('span', 's115-wb-nav-badge', '0');
+    tasksNavBadge.hidden = true;
+    tasksNavBadge.dataset.wbTasksBadge = '1';
+    tasksNavBtn.append(
+      createSvgIcon('tasks', 15),
+      taskCenterElement('span', 's115-wb-nav-label', '任务总览'),
+      tasksNavBadge,
+    );
+    tasksNavBtn.addEventListener('click', () => navigateWorkbench('tasks'));
+    monSection.appendChild(tasksNavBtn);
+
+    const setSection = taskCenterElement('div', 's115-wb-nav-section');
+    setSection.appendChild(taskCenterElement('div', 's115-wb-nav-heading', '系统设置 · 6 组'));
+    SETTINGS_GROUPS.forEach(grp => {
+      const btn = taskCenterElement('button', 's115-wb-nav-item');
+      btn.type = 'button';
+      btn.dataset.wbNav = `settings:${grp.key}`;
+      btn.dataset.settingsGroupNav = grp.key;
+      const dirtyDot = taskCenterElement('span', 's115-wb-dirty-dot');
+      dirtyDot.hidden = true;
+      dirtyDot.title = '该分组存在未保存更改';
+      dirtyDot.dataset.dirtyDotFor = grp.key;
+      btn.append(
+        createSvgIcon(grp.icon, 15),
+        taskCenterElement('span', 's115-wb-nav-label', grp.label),
+        dirtyDot,
+      );
+      btn.addEventListener('click', () => navigateWorkbench('settings', grp.key));
+      setSection.appendChild(btn);
+    });
+
+    navScroll.append(monSection, setSection);
+
+    // Sidebar Footer: 1-Second Zero-Refresh 3-Theme Switcher
+    const themeBox = taskCenterElement('div', 's115-wb-theme-box');
+    const themeLbl = taskCenterElement('div', 's115-wb-theme-label');
+    themeLbl.append(createSvgIcon('palette', 13), taskCenterElement('span', '', '界面主题'));
+    const themePills = taskCenterElement('div', 's115-wb-theme-pills');
+    themePills.setAttribute('role', 'group');
+    themePills.setAttribute('aria-label', '切换视觉主题');
+    [
+      ['linear', '曜石', 'Linear Obsidian · 曜石微光工作台风（默认）'],
+      ['infuse', '影院', 'Infuse Cinema · 影院琥珀毛玻璃风'],
+      ['emerald', '青翠', 'Emerald Slate · 极光青翠高透风'],
+    ].forEach(([key, shortName, tip]) => {
+      const tBtn = taskCenterElement('button', 's115-wb-theme-btn' + (currentTheme === key ? ' active' : ''), shortName);
+      tBtn.type = 'button';
+      tBtn.dataset.themeChoice = key;
+      tBtn.title = tip;
+      tBtn.setAttribute('aria-pressed', currentTheme === key ? 'true' : 'false');
+      tBtn.addEventListener('click', () => applyTheme(key, true));
+      themePills.appendChild(tBtn);
+    });
+    themeBox.append(themeLbl, themePills);
+    sidebar.append(brand, navScroll, themeBox);
+
+    // Right Main Pane
+    const main = taskCenterElement('div', 's115-wb-main');
+    const head = taskCenterElement('div', 'stash-task-center-head');
+    const headTitles = taskCenterElement('div', 's115-wb-head-titles');
+    const h3 = taskCenterElement('h3', '', '任务总览');
+    h3.dataset.wbHeadTitle = '1';
+    const headSub = taskCenterElement('div', 's115-wb-head-sub', '');
+    headSub.dataset.wbHeadSub = '1';
+    headTitles.append(h3, headSub);
+
+    const searchBox = taskCenterElement('div', 's115-wb-search-box');
+    const searchIcon = createSvgIcon('search', 14, 's115-wb-search-icon');
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 's115-wb-search-input';
+    searchInput.placeholder = '搜索 56 项配置 (名称 / 键名 / 用途)…';
+    searchInput.setAttribute('aria-label', '跨分组搜索 56 项系统设置');
+    const searchKbd = taskCenterElement('kbd', 's115-wb-search-kbd', '/');
+    const searchClear = taskCenterElement('button', 's115-wb-search-clear', '×');
+    searchClear.type = 'button';
+    searchClear.hidden = true;
+    searchClear.title = '清空搜索并恢复分组视图';
+    searchClear.setAttribute('aria-label', '清空搜索');
+    searchBox.append(searchIcon, searchInput, searchKbd, searchClear);
+
+    const refreshBtn = taskCenterElement('button', 's115-wb-head-btn');
+    refreshBtn.type = 'button';
+    refreshBtn.dataset.taskRefresh = '1';
+    refreshBtn.append(createSvgIcon('refresh', 13), taskCenterElement('span', '', '刷新'));
+
+    const closeBtn = taskCenterElement('button', 's115-wb-head-btn');
+    closeBtn.type = 'button';
+    closeBtn.dataset.taskClose = '1';
+    closeBtn.append(createSvgIcon('close', 13), taskCenterElement('span', '', '关闭'));
+
+    head.append(headTitles, searchBox, refreshBtn, closeBtn);
+
+    const body = taskCenterElement('div', 'stash-task-center-body');
+    const errDiv = taskCenterElement('div', 'stash-task-center-error');
+    const tasksPanel = taskCenterElement('div', 'stash-task-center-content');
+    tasksPanel.dataset.tabPanel = 'tasks';
+    const settingsPanel = taskCenterElement('div', 'stash-task-center-settings');
+    settingsPanel.dataset.tabPanel = 'settings';
+    settingsPanel.hidden = true;
+    body.append(errDiv, tasksPanel, settingsPanel);
+
+    // Sticky Frosted Action Footer
+    const footer = taskCenterElement('footer', 's115-wb-footer');
+    footer.hidden = true;
+    const dirtyStatus = taskCenterElement('div', 's115-wb-dirty-status', '所有配置已同步（保存后 1 秒内热重载生效）');
+    dirtyStatus.dataset.saveFeedback = '1';
+    const footerActions = taskCenterElement('div', 's115-wb-footer-actions');
+    const resetBtn = taskCenterElement('button', 'stash-settings-btn', '重置更改');
+    resetBtn.type = 'button';
+    resetBtn.dataset.settingsReset = '1';
+    resetBtn.disabled = true;
+    const saveBtn = taskCenterElement('button', 'stash-settings-btn primary', '保存配置并热重载');
+    saveBtn.type = 'button';
+    saveBtn.dataset.settingsSave = '1';
+    footerActions.append(resetBtn, saveBtn);
+    footer.append(dirtyStatus, footerActions);
+
+    main.append(head, body, footer);
+    dialog.append(sidebar, main);
+    modal.appendChild(dialog);
     document.body.appendChild(modal);
-    modal.querySelector('[data-task-close]').addEventListener('click', closeTaskCenter);
-    modal.querySelector('[data-task-refresh]').addEventListener('click', () => {
+
+    // Wire Search Input
+    const handleSearchInput = () => {
+      closeActiveSettingsHelp();
+      const raw = searchInput.value || '';
+      const trimmed = raw.trim();
+      searchClear.hidden = !raw.length;
+      searchKbd.hidden = raw.length > 0;
+      if (trimmed && taskCenterActiveTab !== 'settings') {
+        settingsTabBeforeSearch = 'tasks';
+        taskCenterActiveTab = 'settings';
+        tasksPanel.hidden = true;
+        settingsPanel.hidden = false;
+        loadAndRenderSettings(!settingsState);
+      } else if (!trimmed && settingsTabBeforeSearch === 'tasks') {
+        settingsTabBeforeSearch = '';
+        settingsSearchQuery = '';
+        navigateWorkbench('tasks');
+        return;
+      }
+      settingsSearchQuery = trimmed;
+      updateWorkbenchNavHighlight();
+      updateWorkbenchHeaderTitle();
+      syncSettingsVisibility(settingsPanel);
+    };
+    searchInput.addEventListener('input', handleSearchInput);
+    searchClear.addEventListener('click', () => {
+      searchInput.value = '';
+      handleSearchInput();
+      searchInput.focus();
+    });
+
+    // Wire Footer Reset & Save
+    resetBtn.addEventListener('click', () => {
+      if (!settingsState) return;
+      settingsSaveFeedbackText = '已放弃未保存修改，恢复至当前生效配置';
+      renderSettingsPanel(settingsPanel, settingsState);
+    });
+    saveBtn.addEventListener('click', () => saveWorkbenchSettings(settingsPanel, saveBtn, dirtyStatus));
+
+    closeBtn.addEventListener('click', closeTaskCenter);
+    refreshBtn.addEventListener('click', () => {
       if (taskCenterActiveTab === 'settings') loadAndRenderSettings(true);
       else refreshTaskCenter();
     });
-    modal.querySelectorAll('[data-task-tab]').forEach(tabBtn => {
-      tabBtn.addEventListener('click', () => switchTaskCenterTab(tabBtn.dataset.taskTab || 'tasks'));
-    });
+
     modal.addEventListener('click', event => {
       if (event.target !== modal) return;
       if (backdropDismissedPopoverAt && Date.now() - backdropDismissedPopoverAt < 400) {
@@ -2538,40 +3420,124 @@
       }
       closeTaskCenter();
     });
+
     document.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || !taskCenterOpen) return;
-      if (activeSettingsHelp) {
-        event.preventDefault();
-        event.stopPropagation();
-        const triggerBtn = activeSettingsHelp.btn;
-        closeActiveSettingsHelp();
-        if (triggerBtn && triggerBtn.isConnected) triggerBtn.focus();
+      const queueModal = document.getElementById(modalId);
+      const queueModalOpen = Boolean(queueModal && queueModal.style.display !== 'none');
+      const playerOpen = Boolean(document.getElementById(av123OverlayId));
+      if (playerOpen) return;
+
+      if (event.key === 'Escape') {
+        if (queueModalOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          queueModal.style.display = 'none';
+          return;
+        }
+        if (!taskCenterOpen) return;
+        if (activeSettingsHelp) {
+          event.preventDefault();
+          event.stopPropagation();
+          const triggerBtn = activeSettingsHelp.btn;
+          closeActiveSettingsHelp();
+          if (triggerBtn && triggerBtn.isConnected) triggerBtn.focus();
+          return;
+        }
+        if (document.activeElement === searchInput && searchInput.value) {
+          event.preventDefault();
+          event.stopPropagation();
+          searchInput.value = '';
+          handleSearchInput();
+          return;
+        }
+        closeTaskCenter();
         return;
       }
-      closeTaskCenter();
+
+      if (!taskCenterOpen || queueModalOpen) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        searchInput.focus();
+        searchInput.select();
+        return;
+      }
+      if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const tgt = event.target;
+        const inEditable = tgt instanceof Element && Boolean(tgt.closest('input, textarea, select, [contenteditable="true"]'));
+        if (!inEditable) {
+          event.preventDefault();
+          searchInput.focus();
+        }
+      }
     }, true);
+
+    updateWorkbenchServiceStatusPill();
+    updateWorkbenchHeaderTitle();
     return modal;
   }
 
-  function switchTaskCenterTab(tabName) {
-    closeActiveSettingsHelp();
-    taskCenterActiveTab = tabName === 'settings' ? 'settings' : 'tasks';
-    const modal = ensureTaskCenterModal();
-    modal.querySelector('.stash-task-center-error').textContent = '';
-    modal.querySelectorAll('[data-task-tab]').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.taskTab === taskCenterActiveTab);
+  function updateWorkbenchNavHighlight() {
+    const modal = document.getElementById(taskCenterModalId);
+    if (!modal) return;
+    const searching = Boolean(settingsSearchQuery.trim());
+    modal.querySelectorAll('[data-wb-nav]').forEach(btn => {
+      const target = btn.dataset.wbNav;
+      let active = false;
+      if (!searching) {
+        if (taskCenterActiveTab === 'tasks' && target === 'tasks') active = true;
+        if (taskCenterActiveTab === 'settings' && target === `settings:${activeSettingsGroup}`) active = true;
+      }
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-current', active ? 'page' : 'false');
     });
+  }
+
+  function navigateWorkbench(tabName, groupKey = '') {
+    closeActiveSettingsHelp();
+    const modal = ensureTaskCenterModal();
+    const searchInput = modal.querySelector('.s115-wb-search-input');
+    const searchClear = modal.querySelector('.s115-wb-search-clear');
+    const searchKbd = modal.querySelector('.s115-wb-search-kbd');
+    if (searchInput && searchInput.value) {
+      searchInput.value = '';
+      if (searchClear) searchClear.hidden = true;
+      if (searchKbd) searchKbd.hidden = false;
+    }
+    settingsSearchQuery = '';
+    settingsTabBeforeSearch = '';
+
+    taskCenterActiveTab = tabName === 'settings' ? 'settings' : 'tasks';
+    if (groupKey && SETTINGS_GROUPS.some(g => g.key === groupKey)) {
+      activeSettingsGroup = groupKey;
+    }
+    modal.querySelector('.stash-task-center-error').textContent = '';
+
     const tasksPanel = modal.querySelector('[data-tab-panel="tasks"]');
     const settingsPanel = modal.querySelector('[data-tab-panel="settings"]');
     if (tasksPanel) tasksPanel.hidden = taskCenterActiveTab !== 'tasks';
     if (settingsPanel) settingsPanel.hidden = taskCenterActiveTab !== 'settings';
+
+    updateWorkbenchNavHighlight();
+    updateWorkbenchHeaderTitle();
+
+    const scrollBody = modal.querySelector('.stash-task-center-body');
+    if (scrollBody) scrollBody.scrollTop = 0;
+
     if (taskCenterActiveTab === 'settings') {
-      loadAndRenderSettings(!settingsState);
+      if (settingsState && settingsPanel.querySelector('.stash-settings-wrap')) {
+        syncSettingsVisibility(settingsPanel);
+      } else {
+        loadAndRenderSettings(!settingsState);
+      }
     } else if (taskCenterPayload) {
       renderTaskCenter(taskCenterPayload);
     } else {
       refreshTaskCenter();
     }
+  }
+
+  function switchTaskCenterTab(tabName) {
+    navigateWorkbench(tabName, activeSettingsGroup);
   }
 
   function closeTaskCenter() {
@@ -2581,12 +3547,12 @@
     if (modal) modal.style.display = 'none';
   }
 
-  function openTaskCenter(initialTab = 'tasks') {
+  function openTaskCenter(initialTab = 'tasks', groupKey = '') {
     taskCenterOpen = true;
     const modal = ensureTaskCenterModal();
     modal.style.display = 'flex';
     modal.querySelector('.stash-task-center-error').textContent = '';
-    switchTaskCenterTab(initialTab);
+    navigateWorkbench(initialTab, groupKey);
     if (taskCenterActiveTab === 'tasks') {
       if (taskCenterPayload) renderTaskCenter(taskCenterPayload);
       else modal.querySelector('.stash-task-center-content').textContent = '正在读取任务状态…';
@@ -2594,6 +3560,308 @@
     }
   }
 
+  function renderTaskCenter(payload) {
+    const topBadge = document.querySelector(`#${taskCenterNavId} .stash-task-center-badge`);
+    const sideBadge = document.querySelector(`[data-wb-tasks-badge]`);
+    const summary = payload.summary || {};
+    const magnet = payload.magnet || {};
+    const running = (summary.active_jobs || 0) + (summary.active_postprocess || 0) + (magnet.running || 0);
+    const active = running + (summary.queued_jobs || 0);
+    const badgeText = active > 99 ? '99+' : String(active);
+    [topBadge, sideBadge].forEach(b => {
+      if (!b) return;
+      b.textContent = badgeText;
+      b.hidden = !active;
+      b.classList.toggle('active', active > 0);
+    });
+    if (!taskCenterOpen) return;
+
+    const content = ensureTaskCenterModal().querySelector('.stash-task-center-content');
+    content.replaceChildren();
+
+    // 1. 4 Modern KPI Cards
+    const cards = taskCenterElement('div', 'stash-task-center-summary');
+    [
+      ['active', '执行中', running, `队列 ${summary.active_jobs || 0} · 后处理 ${summary.active_postprocess || 0} · 磁链 ${magnet.running || 0}`],
+      ['waiting', '等待处理', (summary.waiting_postprocess || 0) + (summary.queued_jobs || 0), `排队 ${summary.queued_jobs || 0} · 冷却等待 ${summary.waiting_postprocess || 0}`],
+      ['ready', '待确认 · 暂停', summary.waiting_jobs || 0, '可点击下方「查看队列 / 选片」提交'],
+      ['failed', '最近异常', (summary.failed_jobs || 0) + (summary.failed_postprocess || 0) + (magnet.failed || 0), `队列 ${summary.failed_jobs || 0} · 后处理 ${summary.failed_postprocess || 0} · 索引 ${magnet.failed || 0}`],
+    ].forEach(([kpiKey, label, value, sub]) => {
+      const card = taskCenterElement('div', 'stash-task-center-card');
+      card.dataset.kpi = kpiKey;
+      card.append(
+        taskCenterElement('span', '', label),
+        taskCenterElement('strong', '', taskCenterNumber(value)),
+        taskCenterElement('small', '', sub),
+      );
+      cards.appendChild(card);
+    });
+    content.appendChild(cards);
+
+    // 2. Magnet Index Progress Pod
+    const magnetPod = taskCenterElement('section', 's115-magnet-pod');
+    const percent = Math.max(0, Math.min(100, Number(magnet.progress) || 0));
+    const podHead = taskCenterElement('div', 's115-magnet-pod-head');
+    podHead.append(
+      taskCenterElement('h4', '', '磁链全量索引进度舱'),
+      taskCenterElement('span', 's115-magnet-pct', `${percent.toFixed(2)}%（${taskCenterNumber(magnet.completed_codes)} / ${taskCenterNumber(magnet.total_codes)}）`),
+    );
+    magnetPod.appendChild(podHead);
+
+    const progress = taskCenterElement('div', 'stash-task-center-progress');
+    const progressFill = document.createElement('div');
+    progressFill.style.width = `${percent}%`;
+    progress.appendChild(progressFill);
+    magnetPod.appendChild(progress);
+
+    const sources = magnet.sources || {};
+    const pills = taskCenterElement('div', 's115-magnet-pills');
+    [
+      `已收录番号 ${taskCenterNumber(magnet.indexed_codes)}（${taskCenterNumber(magnet.magnets)} 条磁链）`,
+      `Sukebei ${taskCenterNumber(sources.sukebei)}`,
+      `U9A9 ${taskCenterNumber(sources.u9a9)}`,
+      `排队 ${taskCenterNumber(magnet.queued)} · 抓取中 ${taskCenterNumber(magnet.running)}`,
+      `无磁链 ${taskCenterNumber(magnet.no_magnet)}`,
+    ].forEach(txt => pills.appendChild(taskCenterElement('span', 's115-magnet-pill', txt)));
+    if (magnet.current && magnet.current.code) {
+      pills.appendChild(taskCenterElement('span', 's115-magnet-pill', `正在抓取：${magnet.current.code}（第 ${taskCenterNumber(magnet.current.attempts)} 次）`));
+    }
+    magnetPod.appendChild(pills);
+
+    const recentErrors = magnet.recent_errors || [];
+    if (recentErrors.length || magnet.total_error) {
+      const errDrawer = document.createElement('details');
+      errDrawer.className = 's115-magnet-errors';
+      errDrawer.appendChild(taskCenterElement('summary', '', `查看最近磁链源异常明细（${recentErrors.length + (magnet.total_error ? 1 : 0)} 条）`));
+      recentErrors.slice(0, 5).forEach(err => {
+        errDrawer.appendChild(taskCenterElement('div', 'stash-task-center-error', `${err.code || ''}：${err.error || ''}`));
+      });
+      if (magnet.total_error) {
+        errDrawer.appendChild(taskCenterElement('div', 'stash-task-center-error', magnet.total_error));
+      }
+      magnetPod.appendChild(errDrawer);
+    }
+    content.appendChild(magnetPod);
+
+    // 3. Dual Segmented Filter Toolbar
+    const allJobs = payload.jobs || [];
+    const allPost = payload.postprocess || [];
+    const toolbar = taskCenterElement('div', 's115-monitor-toolbar');
+
+    const streamSeg = taskCenterElement('div', 's115-seg-group');
+    streamSeg.setAttribute('role', 'tablist');
+    [
+      ['batches', `115 & M3U8 任务 (${allJobs.length})`],
+      ['postprocess', `自动后处理 (${allPost.length})`],
+    ].forEach(([key, label]) => {
+      const b = taskCenterElement('button', 's115-seg-btn' + (taskMonitorStreamFilter === key ? ' active' : ''), label);
+      b.type = 'button';
+      b.dataset.monitorStream = key;
+      b.addEventListener('click', () => {
+        taskMonitorStreamFilter = key;
+        renderTaskCenter(payload);
+      });
+      streamSeg.appendChild(b);
+    });
+
+    const sourceList = taskMonitorStreamFilter === 'postprocess' ? allPost : allJobs;
+    const bucketOf = item => (taskMonitorStreamFilter === 'postprocess' ? taskCenterPostBucket(item) : taskCenterJobBucket(item));
+    const bucketCounts = { all: sourceList.length, active: 0, waiting: 0, failed: 0 };
+    sourceList.forEach(item => {
+      const bk = bucketOf(item);
+      if (bucketCounts[bk] !== undefined) bucketCounts[bk] += 1;
+    });
+
+    const statusSeg = taskCenterElement('div', 's115-seg-group');
+    statusSeg.setAttribute('role', 'group');
+    [
+      ['all', `全部 ${bucketCounts.all}`],
+      ['active', `进行中 ${bucketCounts.active}`],
+      ['waiting', `待确认 ${bucketCounts.waiting}`],
+      ['failed', `失败 ${bucketCounts.failed}`],
+    ].forEach(([key, label]) => {
+      const b = taskCenterElement('button', 's115-seg-btn' + (taskMonitorStatusFilter === key ? ' active' : ''), label);
+      b.type = 'button';
+      b.dataset.monitorStatus = key;
+      b.addEventListener('click', () => {
+        taskMonitorStatusFilter = key;
+        renderTaskCenter(payload);
+      });
+      statusSeg.appendChild(b);
+    });
+
+    toolbar.append(streamSeg, statusSeg);
+    content.appendChild(toolbar);
+
+    // 4. Filtered Task Stream List
+    const listWrap = taskCenterElement('section', 'stash-task-center-section');
+    const filtered = sourceList.filter(item => taskMonitorStatusFilter === 'all' || bucketOf(item) === taskMonitorStatusFilter);
+
+    if (!filtered.length) {
+      listWrap.appendChild(taskCenterElement('div', 'stash-task-center-empty', '当前筛选条件下暂无任务记录'));
+    } else if (taskMonitorStreamFilter === 'batches') {
+      filtered.slice(0, 30).forEach(job => {
+        const row = taskCenterElement('div', 'stash-task-center-row');
+        const head = taskCenterElement('div', 'stash-task-center-row-head');
+        const [status, tone] = taskCenterJobStatus(job);
+        head.appendChild(taskCenterStatus(status, tone));
+        const url = taskCenterJobUrl(job);
+        if (url) {
+          const link = taskCenterElement('a', '', taskCenterJobTitle(job));
+          link.href = url;
+          head.appendChild(link);
+        } else {
+          head.appendChild(taskCenterElement('strong', '', taskCenterJobTitle(job)));
+        }
+        head.appendChild(taskCenterElement('span', 'stash-task-center-time', taskCenterTime(job.updated_at)));
+
+        const actions = taskCenterElement('div', 'stash-task-center-actions');
+        const openModalBtn = taskCenterElement('button', 'stash-task-center-action is-queue-open', '查看队列 / 选片');
+        openModalBtn.type = 'button';
+        openModalBtn.dataset.taskAction = 'open-modal';
+        openModalBtn.dataset.jobId = String(job.id || '');
+        openModalBtn.title = '打开候选预览与选片确认弹窗';
+        openModalBtn.addEventListener('click', event => {
+          event.preventDefault();
+          openJobById(job);
+        });
+        actions.appendChild(openModalBtn);
+
+        [
+          ['pause', '暂停', '暂停当前任务'],
+          ['resume', '继续', '继续已暂停的任务'],
+          ['cancel', '取消', '取消当前任务'],
+        ].forEach(([action, label, title]) => {
+          const button = taskCenterElement('button', 'stash-task-center-action', label);
+          button.type = 'button';
+          button.dataset.taskAction = action;
+          button.title = title;
+          button.disabled = !taskCenterCanControl(job, action);
+          button.addEventListener('click', event => {
+            event.preventDefault();
+            taskCenterControlJob(job, action, Array.from(actions.querySelectorAll('button')));
+          });
+          actions.appendChild(button);
+        });
+        head.appendChild(actions);
+        row.appendChild(head);
+
+        const counts = job.counts || {};
+        const countText = [`进度 ${taskCenterNumber(job.processed)} / ${taskCenterNumber(job.total)}`];
+        if (counts.ready) countText.push(`待确认 ${taskCenterNumber(counts.ready)}`);
+        if (counts.index_pending) countText.push(`等待索引 ${taskCenterNumber(counts.index_pending)}`);
+        if (counts.success) countText.push(`成功 ${taskCenterNumber(counts.success)}`);
+        if (counts.failed) countText.push(`失败 ${taskCenterNumber(counts.failed)}`);
+        row.appendChild(taskCenterElement('div', 'stash-task-center-meta', countText.join('｜')));
+        if (job.error) row.appendChild(taskCenterElement('div', 'stash-task-center-error', job.error));
+        listWrap.appendChild(row);
+      });
+    } else {
+      filtered.slice(0, 30).forEach(job => {
+        const row = taskCenterElement('div', 'stash-task-center-row');
+        const head = taskCenterElement('div', 'stash-task-center-row-head');
+        const [status, tone] = taskCenterPostStatus(job);
+        head.appendChild(taskCenterStatus(status, tone));
+        const title = `${job.code || '未识别番号'}｜${job.title || job.selected_name || '后处理'}`;
+        if (/^\d+$/.test(String(job.scene_id))) {
+          const link = taskCenterElement('a', '', title);
+          link.href = `/scenes/${job.scene_id}`;
+          head.appendChild(link);
+        } else {
+          head.appendChild(taskCenterElement('strong', '', title));
+        }
+        head.appendChild(taskCenterElement('span', 'stash-task-center-time', taskCenterTime(job.updated_at)));
+        row.appendChild(head);
+        row.appendChild(taskCenterElement(
+          'div',
+          'stash-task-center-meta',
+          `${job.processing_kind || ''}｜${job.phase || job.status || ''}${job.selected_name ? `｜${job.selected_name}` : ''}`,
+        ));
+        if (job.error) row.appendChild(taskCenterElement('div', 'stash-task-center-error', job.error));
+        listWrap.appendChild(row);
+      });
+    }
+    content.appendChild(listWrap);
+    content.appendChild(taskCenterElement('div', 'stash-task-center-meta', `数据更新于 ${taskCenterTime(payload.generated_at)}`));
+  }
+
+  function scheduleTaskCenterRefresh() {
+    if (taskCenterTimer) window.clearTimeout(taskCenterTimer);
+    const delay = taskCenterOpen ? 5000 : (document.hidden ? 60000 : 30000);
+    taskCenterTimer = window.setTimeout(refreshTaskCenter, delay);
+  }
+
+  async function refreshTaskCenter() {
+    if (taskCenterPending) return;
+    if (isLoginRoute()) {
+      scheduleTaskCenterRefresh();
+      return;
+    }
+    if (taskCenterTimer) window.clearTimeout(taskCenterTimer);
+    taskCenterPending = true;
+    try {
+      const payload = await fetchJson('/api/tasks');
+      taskCenterPayload = payload;
+      const modal = document.getElementById(taskCenterModalId);
+      if (modal) modal.querySelector('.stash-task-center-error').textContent = '';
+      renderTaskCenter(payload);
+    } catch (error) {
+      const modal = document.getElementById(taskCenterModalId);
+      if (modal && taskCenterOpen) modal.querySelector('.stash-task-center-error').textContent = error.message;
+    } finally {
+      taskCenterPending = false;
+      scheduleTaskCenterRefresh();
+    }
+  }
+
+  function installTaskCenter() {
+    let item = document.getElementById(taskCenterNavId);
+    if (!item) {
+      const nav = document.querySelector('.navbar-nav');
+      if (!nav) return;
+      const nativeItem = nav.querySelector(':scope > .nav-link');
+      const nativeButton = nativeItem ? nativeItem.querySelector('a') : null;
+      item = markOwnUi(document.createElement('div'));
+      item.id = taskCenterNavId;
+      item.className = nativeItem ? nativeItem.className : 'col-4 col-sm-3 col-md-2 col-lg-auto nav-link';
+      item.dataset.rbEventKey = 'stash-task-center';
+
+      const button = document.createElement('a');
+      button.href = '#';
+      button.dataset.openWorkbench = '1';
+      button.className = nativeButton ? nativeButton.className : 'minimal p-4 p-xl-2 d-flex d-xl-inline-block flex-column justify-content-between align-items-center btn btn-primary';
+      button.setAttribute('role', 'button');
+      button.title = '打开 Stash-115 工作台（任务总览与 6 组系统设置）';
+      const icon = createSvgIcon('tasks', 15, 'svg-inline--fa fa-icon nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0');
+      const badge = taskCenterElement('span', 'stash-task-center-badge', '0');
+      badge.hidden = true;
+      button.append(icon, taskCenterElement('span', '', '任务中心'), badge);
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        openTaskCenter('tasks');
+      });
+
+      const gearBtn = taskCenterElement('button', 's115-nav-settings-trigger');
+      gearBtn.type = 'button';
+      gearBtn.dataset.openSettings = '1';
+      gearBtn.title = '直达 Stash-115 系统设置';
+      gearBtn.setAttribute('aria-label', '直达 Stash-115 系统设置');
+      gearBtn.appendChild(createSvgIcon('gear', 15));
+      gearBtn.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        openTaskCenter('settings');
+      });
+
+      item.append(button, gearBtn);
+      nav.appendChild(item);
+    }
+    if (!taskCenterStarted) {
+      taskCenterStarted = true;
+      refreshTaskCenter();
+    }
+  }
+  /* Section 05 · 56-Item Help Popovers, 6-Page Progressive Settings, Dirty State & Observer */
   const SETTINGS_HELP_DOCS = {
     // === 1. CloudDrive2 连接设置（8 项）===
     'cd2.enabled': {
@@ -3123,7 +4391,7 @@
     return String(nameAttr || '').replace(/[^a-zA-Z0-9_-]/g, '-');
   }
 
-  async function copyHelpExample(text, btn) {
+  async function copyTextWithFeedback(text, btn, defaultLabel = '复制') {
     let ok = false;
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       try {
@@ -3134,7 +4402,7 @@
       }
     }
     if (!ok) {
-      const ta = document.createElement('textarea');
+      const ta = markOwnUi(document.createElement('textarea'));
       ta.value = text;
       ta.readOnly = true;
       ta.setAttribute('aria-hidden', 'true');
@@ -3160,10 +4428,14 @@
     if (btn._copyTimer) window.clearTimeout(btn._copyTimer);
     btn._copyTimer = window.setTimeout(() => {
       if (btn.isConnected) {
-        btn.textContent = '复制';
+        btn.textContent = defaultLabel;
         btn.classList.remove('copied');
       }
     }, 1600);
+  }
+
+  function copyHelpExample(text, btn) {
+    return copyTextWithFeedback(text, btn, '复制');
   }
 
   function closeActiveSettingsHelp() {
@@ -3251,7 +4523,7 @@
   }
 
   function createSettingsHelpPopover(nameAttr, labelText, doc) {
-    const popover = taskCenterElement('div', 'stash-settings-popover');
+    const popover = markOwnUi(taskCenterElement('div', 'stash-settings-popover'));
     popover.id = `s115-help-${safeHelpId(nameAttr)}`;
     popover.dataset.placement = 'top';
     popover.setAttribute('role', 'dialog');
@@ -3380,6 +4652,7 @@
     btn.setAttribute('aria-expanded', 'false');
     btn.setAttribute('aria-controls', `s115-help-${safeHelpId(nameAttr)}`);
     btn.addEventListener('click', event => {
+      event.preventDefault();
       event.stopPropagation();
       if (activeSettingsHelp && activeSettingsHelp.key === nameAttr) {
         closeActiveSettingsHelp();
@@ -3390,7 +4663,26 @@
     return btn;
   }
 
-  function buildSecretField(labelText, nameAttr, secretMeta, hintText = '') {
+  function attachFieldMeta(field, groupKey, nameAttr, labelText, hintText, labelRow) {
+    const doc = SETTINGS_HELP_DOCS[nameAttr] || {};
+    field.dataset.fieldName = nameAttr;
+    field.dataset.fieldGroup = groupKey;
+    field.dataset.searchIndex = [
+      labelText,
+      nameAttr,
+      hintText || '',
+      doc.purpose || '',
+    ].join(' ').toLowerCase();
+    if (labelRow) {
+      const hitBadge = taskCenterElement('span', 's115-collapsed-hit-badge', '所属主开关未开启');
+      hitBadge.hidden = true;
+      hitBadge.dataset.collapsedHitBadge = '1';
+      labelRow.appendChild(hitBadge);
+    }
+    return field;
+  }
+
+  function buildSecretField(groupKey, labelText, nameAttr, secretMeta, hintText = '') {
     const field = taskCenterElement('div', 'stash-settings-field');
     const configured = Boolean(secretMeta && secretMeta.configured);
     const inputId = `s115-cfg-${safeHelpId(nameAttr)}`;
@@ -3403,7 +4695,7 @@
     const badge = taskCenterElement(
       'span',
       `stash-settings-secret-badge ${configured ? 'ok' : 'empty'}`,
-      configured ? '已配置 ******' : '未配置',
+      configured ? '● 已配置 ******' : '○ 未配置',
     );
     labelRow.appendChild(badge);
     field.appendChild(labelRow);
@@ -3417,21 +4709,24 @@
     input.placeholder = configured ? '已安全保存（留空保持原密钥不变）' : '输入新密钥…';
     row.appendChild(input);
 
-    const clearWrap = document.createElement('label');
-    clearWrap.style.fontWeight = '400';
-    clearWrap.style.fontSize = '11.5px';
-    clearWrap.style.whiteSpace = 'nowrap';
+    const clearWrap = taskCenterElement('label', 's115-secret-clear-pill');
     const clearBox = document.createElement('input');
     clearBox.type = 'checkbox';
+    clearBox.className = 's115-switch-input';
     clearBox.dataset.clearFor = nameAttr;
-    clearWrap.append(clearBox, document.createTextNode('清空'));
+    const clearText = taskCenterElement('span', '', '清空密钥');
+    clearBox.addEventListener('change', () => {
+      clearWrap.classList.toggle('is-clearing', clearBox.checked);
+      clearText.textContent = clearBox.checked ? '保存后清除' : '清空密钥';
+    });
+    clearWrap.append(clearBox, clearText);
     row.appendChild(clearWrap);
     field.appendChild(row);
     if (hintText) field.appendChild(taskCenterElement('div', 'stash-settings-hint', hintText));
-    return field;
+    return attachFieldMeta(field, groupKey, nameAttr, labelText, hintText, labelRow);
   }
 
-  function buildTextField(labelText, nameAttr, value, hintText = '', opts = {}) {
+  function buildTextField(groupKey, labelText, nameAttr, value, hintText = '', opts = {}) {
     const field = taskCenterElement('div', 'stash-settings-field' + (opts.full ? ' full' : ''));
     const inputId = `s115-cfg-${safeHelpId(nameAttr)}`;
     const labelRow = taskCenterElement('div', 'stash-settings-label-row');
@@ -3455,27 +4750,51 @@
     input.value = value ?? '';
     field.append(labelRow, input);
     if (hintText) field.appendChild(taskCenterElement('div', 'stash-settings-hint', hintText));
-    return field;
+    return attachFieldMeta(field, groupKey, nameAttr, labelText, hintText, labelRow);
   }
 
-  function buildCheckField(labelText, nameAttr, checked, hintText = '', full = false) {
-    const field = taskCenterElement('div', 'stash-settings-field' + (full ? ' full' : ''));
+  function buildCheckField(groupKey, labelText, nameAttr, checked, hintText = '', full = true) {
+    const field = taskCenterElement(
+      'div',
+      'stash-settings-field s115-toggle-card' + (full ? ' full' : '') + (checked ? ' is-checked' : ''),
+    );
+    const inputId = `s115-cfg-${safeHelpId(nameAttr)}`;
+    const mainRow = taskCenterElement('div', 's115-toggle-row');
+    const textCol = taskCenterElement('div', 's115-toggle-copy');
     const labelRow = taskCenterElement('div', 'stash-settings-label-row');
-    const lbl = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.name = nameAttr;
-    input.checked = Boolean(checked);
-    lbl.append(input, taskCenterElement('span', '', labelText));
-    labelRow.appendChild(lbl);
+
+    // Title <label> contains ONLY text; ? helpBtn is strictly outside <label> as a sibling!
+    const titleLabel = taskCenterElement('label', 's115-toggle-title', labelText);
+    titleLabel.htmlFor = inputId;
+    labelRow.appendChild(titleLabel);
     const helpBtn = createSettingsHelpButton(nameAttr, labelText, field);
     if (helpBtn) labelRow.appendChild(helpBtn);
-    field.appendChild(labelRow);
-    if (hintText) field.appendChild(taskCenterElement('div', 'stash-settings-hint', hintText));
-    return field;
+
+    textCol.appendChild(labelRow);
+    if (hintText) textCol.appendChild(taskCenterElement('div', 'stash-settings-hint', hintText));
+
+    const switchLabel = taskCenterElement('label', 's115-switch');
+    switchLabel.htmlFor = inputId;
+    const input = document.createElement('input');
+    input.id = inputId;
+    input.type = 'checkbox';
+    input.name = nameAttr;
+    input.className = 's115-switch-input';
+    input.checked = Boolean(checked);
+    input.addEventListener('change', () => {
+      field.classList.toggle('is-checked', input.checked);
+    });
+    const track = taskCenterElement('span', 's115-switch-track');
+    track.setAttribute('aria-hidden', 'true');
+    track.appendChild(taskCenterElement('span', 's115-switch-thumb'));
+    switchLabel.append(input, track);
+
+    mainRow.append(textCol, switchLabel);
+    field.appendChild(mainRow);
+    return attachFieldMeta(field, groupKey, nameAttr, labelText, hintText, labelRow);
   }
 
-  function buildSelectField(labelText, nameAttr, currentValue, choices, hintText = '') {
+  function buildSelectField(groupKey, labelText, nameAttr, currentValue, choices, hintText = '') {
     const field = taskCenterElement('div', 'stash-settings-field');
     const inputId = `s115-cfg-${safeHelpId(nameAttr)}`;
     const labelRow = taskCenterElement('div', 'stash-settings-label-row');
@@ -3496,7 +4815,7 @@
     });
     field.append(labelRow, sel);
     if (hintText) field.appendChild(taskCenterElement('div', 'stash-settings-hint', hintText));
-    return field;
+    return attachFieldMeta(field, groupKey, nameAttr, labelText, hintText, labelRow);
   }
 
   function collectSettingsPayloadFromForm(panel) {
@@ -3505,7 +4824,9 @@
       return el ? el.value.trim() : '';
     };
     const num = (name, fallback) => {
-      const parsed = Number(val(name));
+      const raw = val(name);
+      if (raw === '') return fallback;
+      const parsed = Number(raw);
       return Number.isFinite(parsed) ? parsed : fallback;
     };
     const chk = name => {
@@ -3624,31 +4945,273 @@
     };
   }
 
+  function snapshotNormalizedFieldMap(panel) {
+    const map = new Map();
+    panel.querySelectorAll('.stash-settings-field[data-field-name]').forEach(field => {
+      const name = field.dataset.fieldName;
+      const group = field.dataset.fieldGroup || 'cd2';
+      const el = panel.querySelector(`[name="${name}"]`);
+      const clearEl = panel.querySelector(`[data-clear-for="${name}"]`);
+      let serialized = '';
+      if (clearEl) {
+        serialized = clearEl.checked ? '__CLEAR__' : (el && el.value.trim() ? `__SET__:${el.value.trim()}` : '__KEEP__');
+      } else if (el && el.type === 'checkbox') {
+        serialized = el.checked ? '1' : '0';
+      } else if (el) {
+        serialized = el.value.trim();
+      }
+      map.set(name, { group, value: serialized });
+    });
+    return map;
+  }
+
+  function updateSettingsDirtyState(panel) {
+    const modal = document.getElementById(taskCenterModalId);
+    if (!modal || !panel || !settingsBaselineMap) return;
+    const currentMap = snapshotNormalizedFieldMap(panel);
+    let dirtyCount = 0;
+    const dirtyGroups = new Set();
+    currentMap.forEach((entry, name) => {
+      const base = settingsBaselineMap.get(name);
+      if (base && base.value !== entry.value) {
+        dirtyCount += 1;
+        dirtyGroups.add(entry.group);
+      }
+    });
+
+    modal.querySelectorAll('[data-dirty-dot-for]').forEach(dot => {
+      dot.hidden = !dirtyGroups.has(dot.dataset.dirtyDotFor);
+    });
+
+    const statusEl = modal.querySelector('[data-save-feedback]');
+    const resetBtn = modal.querySelector('[data-settings-reset]');
+    if (resetBtn) resetBtn.disabled = dirtyCount === 0;
+    if (statusEl) {
+      statusEl.classList.toggle('is-dirty', dirtyCount > 0);
+      statusEl.classList.toggle('is-saved', dirtyCount === 0 && Boolean(settingsSaveFeedbackText));
+      if (dirtyCount > 0) {
+        statusEl.textContent = `● 未保存更改 (${dirtyCount} 项)`;
+      } else if (settingsSaveFeedbackText) {
+        statusEl.textContent = settingsSaveFeedbackText;
+      } else {
+        statusEl.textContent = '✓ 所有配置已同步（保存后 1 秒内热重载生效）';
+      }
+    }
+  }
+
+  function syncSettingsVisibility(panel) {
+    if (!panel || !panel.querySelector('.stash-settings-wrap')) return;
+    const chk = name => Boolean(panel.querySelector(`[name="${name}"]`)?.checked);
+    const val = name => (panel.querySelector(`[name="${name}"]`)?.value || '').trim();
+
+    const drawers = panel._drawerState || {};
+    const cd2Enabled = chk('cd2.enabled');
+    const authMode = val('cd2.auth_mode') || 'api_token';
+    const postEnabled = chk('postprocess.enabled');
+    const postDriver = val('postprocess.driver') || 'none';
+    const lmEnabled = chk('library_marker.enabled');
+    const trustProxy = chk('stash.trust_same_origin_proxy');
+    const enableM3u8 = chk('network.enable_m3u8');
+    const enableMissav = chk('network.enable_missav');
+    const prefetchEnabled = chk('sources.prefetch_enabled');
+    const jhsEnabled = chk('jhs.enabled');
+
+    // Compute natural progressive-disclosure collapsed state for each of the 56 fields
+    const collapsedByRule = new Set();
+
+    // Rule 1: CD2 enabled & auth_mode
+    const cd2ShowDetails = cd2Enabled || Boolean(drawers.cd2Prefill);
+    if (!cd2ShowDetails) {
+      ['cd2.grpc_addr', 'cd2.auth_mode', 'cd2.api_token', 'cd2.username', 'cd2.password', 'cd2.sqlite_db_path', 'cd2.cloud_root']
+        .forEach(k => collapsedByRule.add(k));
+    } else {
+      if (authMode !== 'api_token') collapsedByRule.add('cd2.api_token');
+      if (authMode !== 'password') {
+        collapsedByRule.add('cd2.username');
+        collapsedByRule.add('cd2.password');
+      }
+      if (authMode !== 'sqlite_legacy') collapsedByRule.add('cd2.sqlite_db_path');
+    }
+
+    // Rule 2: Paths advanced FUSE & scrape dirs drawer
+    const pathsAdvOpen = postEnabled || Boolean(val('paths.stash_media_mappings')) || Boolean(drawers.pathsAdv);
+    if (!pathsAdvOpen) {
+      ['paths.cd2_fuse_mount_root', 'paths.source_rel', 'paths.ads_rel', 'paths.output_rel', 'paths.quarantine_rel', 'paths.stash_media_mappings']
+        .forEach(k => collapsedByRule.add(k));
+    }
+
+    // Rule 3: Stash extra_allowed_origins drawer
+    const originsOpen = !trustProxy || Boolean(val('stash.extra_allowed_origins')) || Boolean(drawers.stashOrigins);
+    if (!originsOpen) collapsedByRule.add('stash.extra_allowed_origins');
+
+    // Rule 4: Network & Sources dependent inputs
+    if (!enableM3u8) collapsedByRule.add('network.m3u8_download_timeout');
+    if (!prefetchEnabled) collapsedByRule.add('sources.prefetch_batch');
+
+    // Rule 5: Library Marker & Postprocess driver matrix
+    if (!lmEnabled) collapsedByRule.add('library_marker.tag_name');
+    if (!postEnabled) {
+      ['postprocess.driver', 'postprocess.delay_seconds', 'postprocess.poll_seconds',
+       'postprocess.cleanup_cmd', 'postprocess.normalize_cmd', 'postprocess.pipeline_cmd', 'postprocess.webhook_url']
+        .forEach(k => collapsedByRule.add(k));
+    } else if (postDriver === 'none') {
+      ['postprocess.delay_seconds', 'postprocess.poll_seconds',
+       'postprocess.cleanup_cmd', 'postprocess.normalize_cmd', 'postprocess.pipeline_cmd', 'postprocess.webhook_url']
+        .forEach(k => collapsedByRule.add(k));
+    } else if (postDriver === 'webhook') {
+      ['postprocess.cleanup_cmd', 'postprocess.normalize_cmd', 'postprocess.pipeline_cmd']
+        .forEach(k => collapsedByRule.add(k));
+    } else if (postDriver === 'command_hook') {
+      collapsedByRule.add('postprocess.webhook_url');
+    }
+
+    // Rule 6: JHS enabled & secondary failover/SNI drawer
+    if (!jhsEnabled) {
+      ['jhs.primary_url', 'jhs.fallback_url', 'jhs.tls_hostname', 'jhs.username', 'jhs.password']
+        .forEach(k => collapsedByRule.add(k));
+    } else {
+      const jhsAdvOpen = Boolean(val('jhs.fallback_url')) || Boolean(val('jhs.tls_hostname')) || Boolean(drawers.jhsAdv);
+      if (!jhsAdvOpen) {
+        collapsedByRule.add('jhs.fallback_url');
+        collapsedByRule.add('jhs.tls_hostname');
+      }
+    }
+
+    const q = settingsSearchQuery.trim().toLowerCase();
+    const searchBanner = panel.querySelector('[data-search-banner]');
+    const searchBannerText = panel.querySelector('[data-search-banner-text]');
+
+    // Update auxiliary drawer buttons & inline hints
+    const setAux = (sel, visible, text = '') => {
+      const el = panel.querySelector(sel);
+      if (!el) return;
+      el.hidden = Boolean(q) || !visible;
+      if (text) el.textContent = text;
+    };
+    setAux('[data-drawer-btn="cd2Prefill"]', !cd2Enabled, drawers.cd2Prefill ? '▾ 收起 CD2 连接预填项' : '▸ CD2 离线转存已关闭 · 点击展开预填连接参数');
+    setAux('[data-cd2-actions]', cd2ShowDetails);
+    setAux(
+      '[data-drawer-btn="pathsAdv"]',
+      !(postEnabled || Boolean(val('paths.stash_media_mappings'))),
+      drawers.pathsAdv ? '▾ 收起高级 FUSE 与后处理目录映射' : '▸ 展开高级 FUSE 与后处理目录映射（未启用自动后处理时保持默认即可）',
+    );
+    setAux(
+      '[data-drawer-btn="stashOrigins"]',
+      trustProxy && !val('stash.extra_allowed_origins'),
+      drawers.stashOrigins ? '▾ 收起高级跨域直连白名单' : '▸ 展开高级跨域直连白名单（同源网关模式下无需填写）',
+    );
+    setAux('[data-hint="missav-flare"]', enableMissav && !val('network.flaresolverr_url'));
+    setAux('[data-hint="post-driver-none"]', postEnabled && postDriver === 'none');
+    setAux(
+      '[data-drawer-btn="jhsAdv"]',
+      jhsEnabled && !val('jhs.fallback_url') && !val('jhs.tls_hostname'),
+      drawers.jhsAdv ? '▾ 收起容灾备用地址与高级 TLS SNI' : '▸ 展开容灾备用地址与高级 TLS SNI（单地址常规部署无需填写）',
+    );
+    panel.querySelectorAll('.s115-subcard-title').forEach(h => { h.hidden = Boolean(q); });
+
+    let totalMatches = 0;
+    const matchedGroups = new Set();
+
+    panel.querySelectorAll('.stash-settings-field[data-field-name]').forEach(field => {
+      const name = field.dataset.fieldName;
+      const group = field.dataset.fieldGroup;
+      const naturallyCollapsed = collapsedByRule.has(name);
+      const hitBadge = field.querySelector('[data-collapsed-hit-badge]');
+      if (q) {
+        const matched = (field.dataset.searchIndex || '').includes(q);
+        field.hidden = !matched;
+        if (hitBadge) hitBadge.hidden = !(matched && naturallyCollapsed);
+        if (matched) {
+          totalMatches += 1;
+          matchedGroups.add(group);
+        }
+      } else {
+        field.hidden = naturallyCollapsed;
+        if (hitBadge) hitBadge.hidden = true;
+      }
+    });
+
+    panel.querySelectorAll('.stash-settings-group[data-settings-group]').forEach(sec => {
+      const gKey = sec.dataset.settingsGroup;
+      if (q) {
+        sec.hidden = !matchedGroups.has(gKey);
+      } else {
+        sec.hidden = gKey !== activeSettingsGroup;
+      }
+    });
+
+    if (searchBanner && searchBannerText) {
+      searchBanner.hidden = !q;
+      if (q) {
+        searchBannerText.textContent = totalMatches > 0
+          ? `跨分组检索“${settingsSearchQuery.trim()}”：共匹配到 ${totalMatches} 项配置（跨 ${matchedGroups.size} 个分组）`
+          : `未找到与“${settingsSearchQuery.trim()}”匹配的配置项，请尝试搜索英文键名或用途关键词`;
+      }
+    }
+  }
+
+  async function saveWorkbenchSettings(panel, btnSave, statusEl) {
+    if (!panel || !panel.querySelector('.stash-settings-wrap')) return;
+    closeActiveSettingsHelp();
+    btnSave.disabled = true;
+    if (statusEl) {
+      statusEl.classList.remove('is-dirty', 'is-saved');
+      statusEl.textContent = '正在原子写入 settings.json 并触发 1 秒热重载…';
+    }
+    try {
+      const body = collectSettingsPayloadFromForm(panel);
+      const res = await fetchJson('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      });
+      settingsState = res;
+      const changed = (res.changed_keys || []).length
+        ? `已更新字段：${res.changed_keys.join(', ')}`
+        : '配置无变更（已保持原密钥）';
+      settingsSaveFeedbackText = `✓ 保存成功并已热重载生效！${changed}`;
+      await loadUiBootstrap(true);
+      renderSettingsPanel(panel, res);
+    } catch (err) {
+      const hint401 = err && err.status === 401
+        ? '（新环境请先在 Stash 安全设置中启用登录密码并重新登录）'
+        : '';
+      if (statusEl) {
+        statusEl.classList.add('is-dirty');
+        statusEl.textContent = `保存失败：${err.message}${hint401}`;
+      }
+    } finally {
+      btnSave.disabled = false;
+    }
+  }
+
   async function loadAndRenderSettings(force = false) {
     const modal = ensureTaskCenterModal();
     const panel = modal.querySelector('[data-tab-panel="settings"]');
     if (!panel) return;
     if (settingsLoading) return;
     if (!force && settingsState) {
-      renderSettingsPanel(panel, settingsState);
+      if (!panel.querySelector('.stash-settings-wrap')) {
+        renderSettingsPanel(panel, settingsState);
+      } else {
+        syncSettingsVisibility(panel);
+        updateSettingsDirtyState(panel);
+      }
       return;
     }
     settingsLoading = true;
     closeActiveSettingsHelp();
-    panel.replaceChildren(taskCenterElement('div', 'stash-task-center-meta', '正在加载统一配置中心…'));
+    panel.replaceChildren(taskCenterElement('div', 'stash-task-center-meta', '正在加载 6 组 56 项配置工作台…'));
     try {
       const payload = await fetchJson('/api/settings');
       settingsState = payload;
+      settingsSaveFeedbackText = '';
+      updateWorkbenchServiceStatusPill();
       renderSettingsPanel(panel, payload);
     } catch (error) {
       const msg = error && error.status === 401
         ? '无法加载系统设置（HTTP 401 未登录认证）：新环境请先在 Stash「设置 -> 安全 (Settings -> Security)」中启用登录用户名与密码并重新登录（或配置 STASH_API_KEY），然后再访问系统设置。'
-        : `无法加载系统设置（若当前仍运行旧版宿主机服务属正常现象，切换到新版 stash-115 容器后即可使用）：${error.message}`;
-      panel.replaceChildren(taskCenterElement(
-        'div',
-        'stash-task-center-error',
-        msg,
-      ));
+        : `无法加载系统设置：${error.message}`;
+      panel.replaceChildren(taskCenterElement('div', 'stash-task-center-error', msg));
     } finally {
       settingsLoading = false;
     }
@@ -3657,6 +5220,8 @@
   function renderSettingsPanel(panel, payload) {
     closeActiveSettingsHelp();
     panel.replaceChildren();
+    panel._drawerState = { cd2Prefill: false, pathsAdv: false, stashOrigins: false, jhsAdv: false };
+
     const s = payload.settings || {};
     const meta = payload.meta || {};
     const cd2 = s.cd2 || {};
@@ -3672,32 +5237,70 @@
 
     const wrap = taskCenterElement('div', 'stash-settings-wrap');
 
-    const bannerText = meta.forced_shadow_mode || meta.shadow_readonly
+    const isShadow = Boolean(meta.forced_shadow_mode || meta.shadow_readonly);
+    const bannerText = isShadow
       ? '当前处于【影子只读保护模式】：配置保存与连通性自检正常可用，所有 115 离线投递、后台爬虫与自动后处理写操作均已被安全锁定拦截。'
-      : '统一配置中心：保存后 1 秒内热重载生效（无需重启容器）。所有密钥均在后端 0600 隔离托管，前端仅展示掩码且留空不会覆盖原密钥。';
-    wrap.appendChild(taskCenterElement(
-      'div',
-      'stash-settings-banner' + ((meta.forced_shadow_mode || meta.shadow_readonly) ? ' warn' : ''),
-      bannerText,
-    ));
+      : '统一配置工作台：保存后 1 秒内热重载生效（免重启容器）。所有密钥均在后端 0600 隔离加密托管，前端仅展示状态胶囊且留空不会覆盖原密钥。';
+    wrap.appendChild(taskCenterElement('div', 'stash-settings-banner' + (isShadow ? ' warn' : ''), bannerText));
 
-    // 1. CD2 Group
-    const g1 = taskCenterElement('section', 'stash-settings-group');
-    g1.appendChild(taskCenterElement('h4', '', '1. CloudDrive2 连接设置'));
+    const searchBanner = taskCenterElement('div', 's115-search-banner');
+    searchBanner.hidden = true;
+    searchBanner.dataset.searchBanner = '1';
+    const searchBannerText = taskCenterElement('span', '');
+    searchBannerText.dataset.searchBannerText = '1';
+    const clearSearchInlineBtn = taskCenterElement('button', 'stash-settings-btn', '清空搜索');
+    clearSearchInlineBtn.type = 'button';
+    clearSearchInlineBtn.addEventListener('click', () => {
+      const modal = document.getElementById(taskCenterModalId);
+      const searchInput = modal && modal.querySelector('.s115-wb-search-input');
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.dispatchEvent(new Event('input'));
+      }
+    });
+    searchBanner.append(searchBannerText, clearSearchInlineBtn);
+    wrap.appendChild(searchBanner);
+
+    const makeDrawerBtn = key => {
+      const btn = taskCenterElement('button', 's115-drawer-toggle');
+      btn.type = 'button';
+      btn.dataset.drawerBtn = key;
+      btn.addEventListener('click', () => {
+        closeActiveSettingsHelp();
+        panel._drawerState[key] = !panel._drawerState[key];
+        syncSettingsVisibility(panel);
+      });
+      return btn;
+    };
+
+    const makeGroupSection = groupKey => {
+      const info = SETTINGS_GROUPS.find(g => g.key === groupKey) || { label: groupKey, desc: '' };
+      const sec = taskCenterElement('section', 'stash-settings-group');
+      sec.dataset.settingsGroup = groupKey;
+      sec.append(
+        taskCenterElement('h4', '', info.label),
+        taskCenterElement('p', 's115-group-desc', info.desc),
+      );
+      return sec;
+    };
+
+    // === Group 1: CloudDrive2 连接 (8 items) ===
+    const g1 = makeGroupSection('cd2');
     const g1Grid = taskCenterElement('div', 'stash-settings-grid');
-    g1Grid.appendChild(buildCheckField('启用 CloudDrive2 离线转存', 'cd2.enabled', cd2.enabled, '关闭后仍可使用元数据浏览、在线播放与 M3U8 下载'));
-    g1Grid.appendChild(buildTextField('CD2 gRPC 地址', 'cd2.grpc_addr', cd2.grpc_addr, '如 host.docker.internal:19798 或 clouddrive2:19798'));
-    g1Grid.appendChild(buildSelectField('CD2 认证方式', 'cd2.auth_mode', cd2.auth_mode, [
+    g1Grid.appendChild(buildCheckField('cd2', '启用 CloudDrive2 离线转存', 'cd2.enabled', cd2.enabled, '关闭后仍可使用元数据浏览、在线播放与 M3U8 下载'));
+    g1Grid.appendChild(makeDrawerBtn('cd2Prefill'));
+    g1Grid.appendChild(buildTextField('cd2', 'CD2 gRPC 地址', 'cd2.grpc_addr', cd2.grpc_addr, '如 host.docker.internal:19798 或 clouddrive2:19798'));
+    g1Grid.appendChild(buildSelectField('cd2', 'CD2 认证方式', 'cd2.auth_mode', cd2.auth_mode, [
       ['api_token', 'API Token（推荐，跨容器/跨主机通用）'],
       ['password', '账号 + 密码（gRPC GetToken 自动续期）'],
       ['sqlite_legacy', '同机旧版 SQLite 只读兼容（仅迁移过渡用）'],
     ]));
-    g1Grid.appendChild(buildSecretField('CD2 API Token', 'cd2.api_token', cd2.api_token, '在 CD2 Web 界面生成 API Token'));
-    g1Grid.appendChild(buildTextField('CD2 用户名（密码模式）', 'cd2.username', cd2.username));
-    g1Grid.appendChild(buildSecretField('CD2 密码（密码模式）', 'cd2.password', cd2.password));
-    g1Grid.appendChild(buildTextField('旧版 SQLite 路径（仅 legacy 模式）', 'cd2.sqlite_db_path', cd2.sqlite_db_path));
+    g1Grid.appendChild(buildSecretField('cd2', 'CD2 API Token', 'cd2.api_token', cd2.api_token, '在 CD2 Web 界面生成 API Token'));
+    g1Grid.appendChild(buildTextField('cd2', 'CD2 用户名（密码模式）', 'cd2.username', cd2.username));
+    g1Grid.appendChild(buildSecretField('cd2', 'CD2 密码（密码模式）', 'cd2.password', cd2.password));
+    g1Grid.appendChild(buildTextField('cd2', '旧版 SQLite 路径（仅 legacy 模式）', 'cd2.sqlite_db_path', cd2.sqlite_db_path));
 
-    const rootField = taskCenterElement('div', 'stash-settings-field');
+    const rootField = taskCenterElement('div', 'stash-settings-field full');
     const rootInputId = `s115-cfg-${safeHelpId('cd2.cloud_root')}`;
     const rootLabelText = '云盘挂载根路径 (cloud_root)';
     const rootLabelRow = taskCenterElement('div', 'stash-settings-label-row');
@@ -3720,13 +5323,17 @@
       if (rootSelect.value) {
         rootInput.value = rootSelect.value;
         updateDerivedPreview();
+        updateSettingsDirtyState(panel);
       }
     });
-    rootField.append(rootInput, rootSelect, taskCenterElement('div', 'stash-settings-hint', '仅单层读取 CD2 顶层 "/" 挂载点名称，绝不扫描 115 内部目录'));
+    const rootHint = '仅单层读取 CD2 顶层 "/" 挂载点名称，绝不扫描 115 内部目录';
+    rootField.append(rootInput, rootSelect, taskCenterElement('div', 'stash-settings-hint', rootHint));
+    attachFieldMeta(rootField, 'cd2', 'cd2.cloud_root', rootLabelText, rootHint, rootLabelRow);
     g1Grid.appendChild(rootField);
     g1.appendChild(g1Grid);
 
     const cd2Actions = taskCenterElement('div', 'stash-settings-actions');
+    cd2Actions.dataset.cd2Actions = '1';
     const btnTestCd2 = taskCenterElement('button', 'stash-settings-btn', '测试 CD2 连接并探测云盘根路径');
     btnTestCd2.type = 'button';
     const outTestCd2 = taskCenterElement('div', 'stash-settings-test-out');
@@ -3759,6 +5366,7 @@
         if (roots.length === 1 && !rootInput.value.trim()) {
           rootInput.value = roots[0].path;
           updateDerivedPreview();
+          updateSettingsDirtyState(panel);
         }
         outTestCd2.className = 'stash-settings-test-out ok';
         outTestCd2.textContent = `CD2 连接成功（${res.latency_ms} ms，探测深度=${res.scan_depth || 1}）｜已登录=${Boolean(res.system && res.system.is_login)}｜顶层挂载点=${roots.map(r => r.masked_path || r.name).join(', ') || '无'}`;
@@ -3773,39 +5381,35 @@
     g1.append(cd2Actions, outTestCd2);
     wrap.appendChild(g1);
 
-    // 2. Paths Group
-    const g2 = taskCenterElement('section', 'stash-settings-group');
-    g2.appendChild(taskCenterElement('h4', '', '2. 目录与三域路径映射'));
+    // === Group 2: 目录与路径映射 (9 items) ===
+    const g2 = makeGroupSection('paths');
     const g2Grid = taskCenterElement('div', 'stash-settings-grid');
-    g2Grid.appendChild(buildTextField('容器内 CD2 FUSE 挂载根目录', 'paths.cd2_fuse_mount_root', paths.cd2_fuse_mount_root, '默认 /cd2-mount/115（注意：严禁挂载为 Stash /data 媒体库，防 115 扫描风控）'));
-    g2Grid.appendChild(buildTextField('离线投递相对子目录 (offline_drop_rel)', 'paths.offline_drop_rel', paths.offline_drop_rel, '单一事实源自动推导云端投递目录与本地监控目录'));
-    g2Grid.appendChild(buildTextField('刮削源相对目录 (source_rel)', 'paths.source_rel', scrape.source_rel));
-    g2Grid.appendChild(buildTextField('去广告暂存相对目录 (ads_rel)', 'paths.ads_rel', scrape.ads_rel));
-    g2Grid.appendChild(buildTextField('刮削输出相对目录 (output_rel)', 'paths.output_rel', scrape.output_rel));
-    g2Grid.appendChild(buildTextField('重复旧版隔离相对目录 (quarantine_rel)', 'paths.quarantine_rel', scrape.quarantine_rel));
-    g2Grid.appendChild(buildTextField('M3U8 实际落盘目录', 'paths.m3u8_output_dir', paths.m3u8_output_dir));
-    g2Grid.appendChild(buildTextField('M3U8 前端展示文案', 'paths.m3u8_display_label', paths.m3u8_display_label, '用于前端抓取确认弹窗提示，消除硬编码宿主机路径'));
+    g2Grid.appendChild(buildTextField('paths', '离线投递相对子目录 (offline_drop_rel)', 'paths.offline_drop_rel', paths.offline_drop_rel, '单一事实源自动推导云端投递目录与本地监控目录', { full: true }));
+    const previewBox = taskCenterElement('div', 'stash-settings-preview');
+    g2Grid.appendChild(previewBox);
+    g2Grid.appendChild(buildTextField('paths', 'M3U8 实际落盘目录', 'paths.m3u8_output_dir', paths.m3u8_output_dir, '容器内本地磁盘绝对路径（严禁指向 115 FUSE）'));
+    g2Grid.appendChild(buildTextField('paths', 'M3U8 前端展示文案', 'paths.m3u8_display_label', paths.m3u8_display_label, '用于前端抓取确认弹窗友好提示'));
+    g2Grid.appendChild(makeDrawerBtn('pathsAdv'));
+    g2Grid.appendChild(buildTextField('paths', '容器内 CD2 FUSE 挂载根目录', 'paths.cd2_fuse_mount_root', paths.cd2_fuse_mount_root, '默认 /cd2-mount/115（严禁挂载为 Stash /data 媒体库，防 115 扫描风控）', { full: true }));
+    g2Grid.appendChild(buildTextField('paths', '刮削源相对目录 (source_rel)', 'paths.source_rel', scrape.source_rel));
+    g2Grid.appendChild(buildTextField('paths', '去广告暂存相对目录 (ads_rel)', 'paths.ads_rel', scrape.ads_rel));
+    g2Grid.appendChild(buildTextField('paths', '刮削输出相对目录 (output_rel)', 'paths.output_rel', scrape.output_rel));
+    g2Grid.appendChild(buildTextField('paths', '重复旧版隔离相对目录 (quarantine_rel)', 'paths.quarantine_rel', scrape.quarantine_rel));
     const mappingText = (paths.stash_media_mappings || [])
       .map(m => `${m.host_or_fuse_prefix} => ${m.stash_container_prefix}`)
       .join('\n');
-    g2Grid.appendChild(buildTextField('可选 Stash 媒体路径映射（每行：本地或STRM前缀 => Stash容器前缀）', 'paths.stash_media_mappings', mappingText, '纯元数据模式下留空即可；严禁将 115 FUSE 目录直接交给 Stash 扫描', { textarea: true, full: true }));
+    g2Grid.appendChild(buildTextField('paths', '可选 Stash 媒体路径映射（每行：本地或STRM前缀 => Stash容器前缀）', 'paths.stash_media_mappings', mappingText, '纯元数据模式下留空即可；严禁将 115 FUSE 目录直接交给 Stash 扫描', { textarea: true, full: true }));
     g2.appendChild(g2Grid);
 
-    const previewBox = taskCenterElement('div', 'stash-settings-preview');
     function updateDerivedPreview() {
       const cRoot = (panel.querySelector('[name="cd2.cloud_root"]')?.value || '').trim().replace(/\/+$/, '');
       const fRoot = (panel.querySelector('[name="paths.cd2_fuse_mount_root"]')?.value || '/cd2-mount/115').trim().replace(/\/+$/, '');
       const dRel = (panel.querySelector('[name="paths.offline_drop_rel"]')?.value || '').trim().replace(/^\/+|\/+$/g, '');
       const maskedRoot = cRoot.replace(/(\/(?:115open|115)\()[^)]+(\))/g, '$1***$2');
-      const cloudTarget = cRoot ? (dRel ? `${maskedRoot}/${dRel}` : maskedRoot) : '(待选择 cloud_root)';
+      const cloudTarget = cRoot ? (dRel ? `${maskedRoot}/${dRel}` : maskedRoot) : '(待在 CloudDrive2 连接页选择 cloud_root)';
       const localTarget = dRel ? `${fRoot}/${dRel}` : fRoot;
-      previewBox.textContent = `实时推导预览：\n• CD2 云端离线投递目标：${cloudTarget}\n• 本地 FUSE 定点监控目录：${localTarget}`;
+      previewBox.textContent = `双域实时路径推导预览：\n• CD2 云端离线投递目标：${cloudTarget}\n• 本地 FUSE 定点监控目录：${localTarget}`;
     }
-    g2.appendChild(previewBox);
-    ['cd2.cloud_root', 'paths.cd2_fuse_mount_root', 'paths.offline_drop_rel'].forEach(fieldName => {
-      const el = g1.querySelector(`[name="${fieldName}"]`) || g2.querySelector(`[name="${fieldName}"]`);
-      if (el) el.addEventListener('input', updateDerivedPreview);
-    });
 
     const pathActions = taskCenterElement('div', 'stash-settings-actions');
     const btnTestPaths = taskCenterElement('button', 'stash-settings-btn', '路径可达性自检（单点 stat 零目录扫描）');
@@ -3843,36 +5447,44 @@
     g2.append(pathActions, outTestPaths);
     wrap.appendChild(g2);
 
-    // 3. Stash Group
-    const g3 = taskCenterElement('section', 'stash-settings-group');
-    g3.appendChild(taskCenterElement('h4', '', '3. Stash 联动与同源安全'));
+    // === Group 3: Stash 联动与安全 (5 items) ===
+    const g3 = makeGroupSection('stash');
     const g3Grid = taskCenterElement('div', 'stash-settings-grid');
-    g3Grid.appendChild(buildTextField('Stash GraphQL 内部地址', 'stash.graphql_url', stash.graphql_url, '容器网络默认 http://stash:9999/graphql'));
-    g3Grid.appendChild(buildSecretField('Stash API Key', 'stash.api_key', stash.api_key, '用于后台打标与同步写操作，免除宿主机密钥文件耦合'));
-    g3Grid.appendChild(buildTextField('Stash SQLite 只读挂载路径（可选）', 'stash.sqlite_ro_path', stash.sqlite_ro_path, '存在时走只读高速查询；远端部署不存在时自动优雅回退 GraphQL'));
-    g3Grid.appendChild(buildCheckField('信任同源反代网关 (Host / X-Forwarded-Host)', 'stash.trust_same_origin_proxy', stash.trust_same_origin_proxy, '开启后更换 IP、端口、域名或 Cloudflare Tunnel 均无需手改白名单'));
-    g3Grid.appendChild(buildTextField('额外允许的 Origin 白名单（逗号或换行分隔）', 'stash.extra_allowed_origins', (stash.extra_allowed_origins || []).join(', '), '仅在跨域直连时需要填写', { full: true }));
+    g3Grid.appendChild(buildTextField('stash', 'Stash GraphQL 内部地址', 'stash.graphql_url', stash.graphql_url, '容器网络默认 http://stash:9999/graphql'));
+    g3Grid.appendChild(buildSecretField('stash', 'Stash API Key', 'stash.api_key', stash.api_key, '用于后台打标与常驻 Worker 写操作'));
+    g3Grid.appendChild(buildTextField('stash', 'Stash SQLite 只读挂载路径（可选）', 'stash.sqlite_ro_path', stash.sqlite_ro_path, '存在时走 ?mode=ro 高速查询；不存在自动回退 GraphQL', { full: true }));
+    g3Grid.appendChild(buildCheckField('stash', '信任同源反代网关 (Host / X-Forwarded-Host)', 'stash.trust_same_origin_proxy', stash.trust_same_origin_proxy, '开启后更换 IP、端口、HTTPS 反代或 Cloudflare Tunnel 均无需手改白名单'));
+    g3Grid.appendChild(makeDrawerBtn('stashOrigins'));
+    g3Grid.appendChild(buildTextField('stash', '额外允许的 Origin 白名单（逗号或换行分隔）', 'stash.extra_allowed_origins', (stash.extra_allowed_origins || []).join(', '), '仅在跨域直连或关闭同源网关信任时需要填写', { full: true }));
     g3.appendChild(g3Grid);
     wrap.appendChild(g3);
 
-    // 4. Network & Sources Group
-    const g4 = taskCenterElement('section', 'stash-settings-group');
-    g4.appendChild(taskCenterElement('h4', '', '4. 网络代理与磁链解析源'));
+    // === Group 4: 网络与解析源 (13 items) ===
+    const g4 = makeGroupSection('network');
     const g4Grid = taskCenterElement('div', 'stash-settings-grid');
-    g4Grid.appendChild(buildTextField('统一出站代理 (proxy_url)', 'network.proxy_url', net.proxy_url, '如 http://proxy-host:7890，留空则直连'));
-    g4Grid.appendChild(buildTextField('FlareSolverr 地址', 'network.flaresolverr_url', net.flaresolverr_url, '如 http://flaresolverr:8191/v1，留空自动禁用 MissAV'));
-    g4Grid.appendChild(buildCheckField('启用欧美在线播放 (PornMz / FXPornHD)', 'network.enable_western_playback', net.enable_western_playback));
-    g4Grid.appendChild(buildCheckField('启用 MissAV 在线播放', 'network.enable_missav', net.enable_missav));
-    g4Grid.appendChild(buildCheckField('启用 123av M3U8 备用流抓取', 'network.enable_m3u8', net.enable_m3u8));
-    g4Grid.appendChild(buildTextField('M3U8 超时秒数', 'network.m3u8_download_timeout', net.m3u8_download_timeout, '', { type: 'number', min: 300 }));
+    g4Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '出站代理与 FlareSolverr'));
+    g4Grid.appendChild(buildTextField('network', '统一出站代理 (proxy_url)', 'network.proxy_url', net.proxy_url, '如 http://host.docker.internal:7890，留空则直连'));
+    g4Grid.appendChild(buildTextField('network', 'FlareSolverr 地址', 'network.flaresolverr_url', net.flaresolverr_url, '如 http://flaresolverr:8191/v1，留空自动隐藏 MissAV'));
+
+    g4Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '在线播放与 M3U8 流抓取'));
+    g4Grid.appendChild(buildCheckField('network', '启用欧美在线播放 (PornMz / FXPornHD)', 'network.enable_western_playback', net.enable_western_playback, '含 StashDB ID 的欧美影片提供直连点播'));
+    g4Grid.appendChild(buildCheckField('network', '启用 MissAV 在线播放', 'network.enable_missav', net.enable_missav, '日本番号播放器提供 MissAV 备用高清源'));
+    const missavHint = taskCenterElement('div', 's115-inline-hint', '提示：已开启 MissAV 在线播放，请同步填写上方 FlareSolverr 地址（末尾带 /v1）后生效。');
+    missavHint.dataset.hint = 'missav-flare';
+    missavHint.hidden = true;
+    g4Grid.appendChild(missavHint);
+    g4Grid.appendChild(buildCheckField('network', '启用 123av M3U8 备用流抓取', 'network.enable_m3u8', net.enable_m3u8, '无可用磁链时支持无损转封装保存本地 .mp4'));
+    g4Grid.appendChild(buildTextField('network', 'M3U8 超时秒数', 'network.m3u8_download_timeout', net.m3u8_download_timeout, '单部视频流最长抓取秒数（最低 300）', { type: 'number', min: 300, full: true }));
+
+    g4Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '磁链解析引擎与闲时预热'));
     const activeJp = new Set(src.japanese_sources || ['sukebei', 'u9a9']);
-    g4Grid.appendChild(buildCheckField('启用 Sukebei 磁链源', 'sources.src_sukebei', activeJp.has('sukebei')));
-    g4Grid.appendChild(buildCheckField('启用 U9A9 磁链源', 'sources.src_u9a9', activeJp.has('u9a9')));
-    g4Grid.appendChild(buildTextField('U9A9 站点地址', 'sources.u9a9_base_url', src.u9a9_base_url));
-    g4Grid.appendChild(buildSecretField('Firecrawl API Key（可选备用）', 'sources.firecrawl_api_key', src.firecrawl_api_key));
-    g4Grid.appendChild(buildCheckField('启用后台磁链解析 Worker', 'sources.magnet_worker_enabled', src.magnet_worker_enabled));
-    g4Grid.appendChild(buildCheckField('启用番号磁链后台自动预取', 'sources.prefetch_enabled', src.prefetch_enabled));
-    g4Grid.appendChild(buildTextField('单批预取数量', 'sources.prefetch_batch', src.prefetch_batch, '', { type: 'number', min: 1 }));
+    g4Grid.appendChild(buildCheckField('network', '启用 Sukebei 磁链源', 'sources.src_sukebei', activeJp.has('sukebei'), '主力高清/原盘磁链源 (sukebei.nyaa.si)', false));
+    g4Grid.appendChild(buildCheckField('network', '启用 U9A9 磁链源', 'sources.src_u9a9', activeJp.has('u9a9'), '并发补充磁链源，提升冷门与中字命中率', false));
+    g4Grid.appendChild(buildTextField('network', 'U9A9 站点地址', 'sources.u9a9_base_url', src.u9a9_base_url));
+    g4Grid.appendChild(buildSecretField('network', 'Firecrawl API Key（可选备用）', 'sources.firecrawl_api_key', src.firecrawl_api_key));
+    g4Grid.appendChild(buildCheckField('network', '启用后台磁链解析 Worker', 'sources.magnet_worker_enabled', src.magnet_worker_enabled, '负责实时消费待补全番号磁链查询队列'));
+    g4Grid.appendChild(buildCheckField('network', '启用番号磁链后台自动预取', 'sources.prefetch_enabled', src.prefetch_enabled, '闲时按序预热本地番号库磁链（新机器推荐关闭按需抓取）'));
+    g4Grid.appendChild(buildTextField('network', '单批预取数量', 'sources.prefetch_batch', src.prefetch_batch, '水位线补充批次大小', { type: 'number', min: 1, full: true }));
     g4.appendChild(g4Grid);
 
     const netActions = taskCenterElement('div', 'stash-settings-actions');
@@ -3916,48 +5528,60 @@
     g4.append(netActions, outTestNet);
     wrap.appendChild(g4);
 
-    // 5. Postprocess & Library Marker Group
-    const g5 = taskCenterElement('section', 'stash-settings-group');
-    g5.appendChild(taskCenterElement('h4', '', '5. 自动后处理与在库打标'));
+    // === Group 5: 后处理与打标 (10 items) ===
+    const g5 = makeGroupSection('postprocess');
     const g5Grid = taskCenterElement('div', 'stash-settings-grid');
-    g5Grid.appendChild(buildCheckField('启用离线后自动刮削后处理', 'postprocess.enabled', pp.enabled, '通用环境默认关闭，可独立运行磁链转存；仅单层检查离线落盘目录'));
-    g5Grid.appendChild(buildSelectField('后处理驱动类型', 'postprocess.driver', pp.driver, [
+    g5Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '在库自动打标防重'));
+    g5Grid.appendChild(buildCheckField('postprocess', '转存成功后自动打在库标签', 'library_marker.enabled', lm.enabled, '转存 115 成功即刻写入标签，后续批量转存自动跳过防重'));
+    g5Grid.appendChild(buildTextField('postprocess', '在库状态标签名称', 'library_marker.tag_name', lm.tag_name, '前后端统一读取，默认 已在库中', { full: true }));
+
+    g5Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '离线后自动刮削后处理'));
+    g5Grid.appendChild(buildCheckField('postprocess', '启用离线后自动刮削后处理', 'postprocess.enabled', pp.enabled, '通用环境默认关闭（零本地 FUSE 依赖）；开启后仅单层定点检查收件箱目录'));
+    g5Grid.appendChild(buildSelectField('postprocess', '后处理驱动类型', 'postprocess.driver', pp.driver, [
       ['none', '不执行外部驱动 (none)'],
       ['command_hook', '命令模板钩子 (command_hook)'],
       ['webhook', 'HTTP Webhook 回调 (webhook)'],
     ]));
-    g5Grid.appendChild(buildTextField('转存后冷却等待秒数', 'postprocess.delay_seconds', pp.delay_seconds, '', { type: 'number', min: 0 }));
-    g5Grid.appendChild(buildTextField('定点轮询周期秒数', 'postprocess.poll_seconds', pp.poll_seconds, '', { type: 'number', min: 5 }));
+    const postDriverHint = taskCenterElement('div', 's115-inline-hint', '当前驱动为 none（不触发动作）；请切换为 command_hook 或 webhook 以展开对应执行参数。');
+    postDriverHint.dataset.hint = 'post-driver-none';
+    postDriverHint.hidden = true;
+    g5Grid.appendChild(postDriverHint);
+    g5Grid.appendChild(buildTextField('postprocess', '转存后冷却等待秒数', 'postprocess.delay_seconds', pp.delay_seconds, '云端落盘缓冲期（推荐 300~600 秒）', { type: 'number', min: 0 }));
+    g5Grid.appendChild(buildTextField('postprocess', '定点轮询周期秒数', 'postprocess.poll_seconds', pp.poll_seconds, '无待办任务时自动零访问休眠', { type: 'number', min: 5 }));
     const allowCmdEdit = Boolean(
       payload.allow_ui_cmd_edit ?? meta.allow_ui_cmd_edit ?? uiFeatures.allow_ui_cmd_edit,
     );
     const cmdLockNote = allowCmdEdit
       ? ''
       : '｜当前已只读锁定（需通过容器环境变量 STASH_115_ALLOW_UI_CMD_EDIT=true 开启编辑）';
-    g5Grid.appendChild(buildTextField('去广告命令模板 (cleanup_cmd)', 'postprocess.cleanup_cmd', pp.cleanup_cmd, `支持占位符 {mode} {drop_path} {folder_name}${cmdLockNote}`, { full: true, readOnly: !allowCmdEdit }));
-    g5Grid.appendChild(buildTextField('命名规范化命令模板 (normalize_cmd)', 'postprocess.normalize_cmd', pp.normalize_cmd, `支持占位符 {folder_name} {ads_path}${cmdLockNote}`, { full: true, readOnly: !allowCmdEdit }));
-    g5Grid.appendChild(buildTextField('刮削流水线命令模板 (pipeline_cmd)', 'postprocess.pipeline_cmd', pp.pipeline_cmd, `支持占位符 {extra_flags} {folder_name}${cmdLockNote}`, { full: true, readOnly: !allowCmdEdit }));
-    g5Grid.appendChild(buildTextField('Webhook 回调 URL', 'postprocess.webhook_url', pp.webhook_url, '仅当驱动选为 webhook 时生效', { full: true }));
-    g5Grid.appendChild(buildCheckField('转存成功后自动打在库标签', 'library_marker.enabled', lm.enabled));
-    g5Grid.appendChild(buildTextField('在库状态标签名称', 'library_marker.tag_name', lm.tag_name, '前后端统一读取，默认 已在库中'));
+    g5Grid.appendChild(buildTextField('postprocess', '去广告命令模板 (cleanup_cmd)', 'postprocess.cleanup_cmd', pp.cleanup_cmd, `支持占位符 {mode} {drop_path} {folder_name}${cmdLockNote}`, { full: true, readOnly: !allowCmdEdit }));
+    g5Grid.appendChild(buildTextField('postprocess', '命名规范化命令模板 (normalize_cmd)', 'postprocess.normalize_cmd', pp.normalize_cmd, `支持占位符 {folder_name} {ads_path}${cmdLockNote}`, { full: true, readOnly: !allowCmdEdit }));
+    g5Grid.appendChild(buildTextField('postprocess', '刮削流水线命令模板 (pipeline_cmd)', 'postprocess.pipeline_cmd', pp.pipeline_cmd, `支持占位符 {extra_flags} {folder_name}${cmdLockNote}`, { full: true, readOnly: !allowCmdEdit }));
+    g5Grid.appendChild(buildTextField('postprocess', 'Webhook 回调 URL', 'postprocess.webhook_url', pp.webhook_url, '文件夹就绪后发送含 10 个上下文字段的 JSON POST 请求', { full: true }));
     g5.appendChild(g5Grid);
     wrap.appendChild(g5);
 
-    // 6. JHS & Workers Group
-    const g6 = taskCenterElement('section', 'stash-settings-group');
-    g6.appendChild(taskCenterElement('h4', '', '6. JHS 协同与常驻 Worker 开关'));
+    // === Group 6: JHS 与常驻任务 (11 items) ===
+    const g6 = makeGroupSection('jhs');
     const g6Grid = taskCenterElement('div', 'stash-settings-grid');
-    g6Grid.appendChild(buildCheckField('启用 JHS 五态标签协同', 'jhs.enabled', jhs.enabled, '关闭后详情页自动隐藏 JHS 五态同步栏'));
-    g6Grid.appendChild(buildTextField('JHS 主地址 (primary_url)', 'jhs.primary_url', jhs.primary_url));
-    g6Grid.appendChild(buildTextField('JHS 备用地址 (fallback_url)', 'jhs.fallback_url', jhs.fallback_url));
-    g6Grid.appendChild(buildTextField('TLS SNI 主机名（直连 IP 时可选）', 'jhs.tls_hostname', jhs.tls_hostname));
-    g6Grid.appendChild(buildTextField('JHS 用户名', 'jhs.username', jhs.username));
-    g6Grid.appendChild(buildSecretField('JHS 密码', 'jhs.password', jhs.password));
-    g6Grid.appendChild(buildCheckField('常驻 Worker：JHS 增量同步', 'workers.jhs_sync_enabled', wk.jhs_sync_enabled));
-    g6Grid.appendChild(buildCheckField('常驻 Worker：STRM 在库打标器', 'workers.library_marker_enabled', wk.library_marker_enabled));
-    g6Grid.appendChild(buildCheckField('常驻 Worker：123av 增量爬虫', 'workers.japanese_crawl_enabled', wk.japanese_crawl_enabled));
-    g6Grid.appendChild(buildCheckField('常驻 Worker：演员日文名/头像补全', 'workers.performer_enrich_enabled', wk.performer_enrich_enabled));
-    const shadowField = buildCheckField('影子只读保护模式 (shadow_readonly)', 'workers.shadow_readonly', wk.shadow_readonly, '开启时锁定拦截全部 CD2/JHS/后处理后台写操作', true);
+    g6Grid.appendChild(taskCenterElement('div', 's115-subcard-title', 'JHS 五态看板协同'));
+    g6Grid.appendChild(buildCheckField('jhs', '启用 JHS 五态标签协同', 'jhs.enabled', jhs.enabled, '关闭后详情页自动隐藏五态同步胶囊栏'));
+    g6Grid.appendChild(buildTextField('jhs', 'JHS 主地址 (primary_url)', 'jhs.primary_url', jhs.primary_url, '如 http://jhs:8080 或 https://jhs.example.com', { full: true }));
+    g6Grid.appendChild(buildTextField('jhs', 'JHS 用户名', 'jhs.username', jhs.username));
+    g6Grid.appendChild(buildSecretField('jhs', 'JHS 密码', 'jhs.password', jhs.password));
+    g6Grid.appendChild(makeDrawerBtn('jhsAdv'));
+    g6Grid.appendChild(buildTextField('jhs', 'JHS 备用地址 (fallback_url)', 'jhs.fallback_url', jhs.fallback_url));
+    g6Grid.appendChild(buildTextField('jhs', 'TLS SNI 主机名（直连 IP 时可选）', 'jhs.tls_hostname', jhs.tls_hostname));
+
+    g6Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '常驻后台守护进程（stash-workers 3 秒热同步）'));
+    g6Grid.appendChild(buildCheckField('jhs', '常驻 Worker：JHS 增量同步', 'workers.jhs_sync_enabled', wk.jhs_sync_enabled, '定期拉取远端 JHS 五态变更同步回 Stash'));
+    g6Grid.appendChild(buildCheckField('jhs', '常驻 Worker：STRM 在库打标器', 'workers.library_marker_enabled', wk.library_marker_enabled, '纯本地 SQLite 比对 STRM 索引库批量补打在库绿标'));
+    g6Grid.appendChild(buildCheckField('jhs', '常驻 Worker：123av 增量爬虫', 'workers.japanese_crawl_enabled', wk.japanese_crawl_enabled, '定时抓取有码 / 无码 / FC2 最新影片资料并按断点回溯'));
+    g6Grid.appendChild(buildCheckField('jhs', '常驻 Worker：演员日文名/头像补全', 'workers.performer_enrich_enabled', wk.performer_enrich_enabled, '自动补全 123av 演员原版日文姓名与高清头像'));
+
+    g6Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '全局演练与防误操作安全锁'));
+    const shadowField = buildCheckField('jhs', '影子只读保护模式 (shadow_readonly)', 'workers.shadow_readonly', wk.shadow_readonly, '开启时一键冻结拦截全部 CD2 / JHS / M3U8 / 后处理与常驻 Worker 写操作', true);
+    shadowField.classList.add('is-warning-card');
     if (meta.forced_shadow_mode) {
       const inp = shadowField.querySelector('input');
       if (inp) inp.disabled = true;
@@ -3966,357 +5590,41 @@
     g6.appendChild(g6Grid);
     wrap.appendChild(g6);
 
-    // Save Footer
-    const saveBar = taskCenterElement('div', 'stash-settings-actions');
-    const btnSave = taskCenterElement('button', 'stash-settings-btn primary', '保存配置并热重载');
-    btnSave.type = 'button';
-    const saveStatus = taskCenterElement('span', 'stash-task-center-meta', '');
-    btnSave.addEventListener('click', async () => {
-      btnSave.disabled = true;
-      saveStatus.textContent = '正在原子写入 settings.json 并热重载…';
-      try {
-        const body = collectSettingsPayloadFromForm(panel);
-        const res = await fetchJson('/api/settings', {
-          method: 'PUT',
-          body: JSON.stringify(body),
-        });
-        settingsState = res;
-        await loadUiBootstrap(true);
-        renderSettingsPanel(panel, res);
-        const changed = (res.changed_keys || []).length
-          ? `已更新字段：${res.changed_keys.join(', ')}`
-          : '配置无变更（已保持原密钥）';
-        const msgEl = panel.querySelector('[data-save-feedback]');
-        if (msgEl) msgEl.textContent = `保存成功并已热重载生效！${changed}`;
-      } catch (err) {
-        const hint401 = err && err.status === 401
-          ? '（新环境请先在 Stash 安全设置中启用登录密码并重新登录）'
-          : '';
-        saveStatus.textContent = `保存失败：${err.message}${hint401}`;
-      } finally {
-        btnSave.disabled = false;
-      }
-    });
-    saveStatus.dataset.saveFeedback = '1';
-    saveBar.append(btnSave, saveStatus);
-    wrap.appendChild(saveBar);
-
     panel.appendChild(wrap);
     updateDerivedPreview();
-  }
 
-  function installPluginSettingsShortcut() {
-    const isPluginsPage = window.location.pathname.startsWith('/settings')
-      && (window.location.search.includes('tab=plugins') || Boolean(document.getElementById('plugins-page')));
-    const existing = document.getElementById(pluginSettingsShortcutId);
-    if (!isPluginsPage) {
-      if (existing) existing.remove();
-      return;
-    }
-    if (existing && existing.isConnected) return;
-    const host = document.getElementById('plugins-page')
-      || document.querySelector('.setting-section')
-      || document.querySelector('.settings-container');
-    if (!host) return;
-    const bar = taskCenterElement('div', '');
-    bar.id = pluginSettingsShortcutId;
-    const info = taskCenterElement('div', '', 'Stash-115 扩展服务（115 离线转存 / 在线播放 / M3U8 抓取 / JHS 协同）统一配置中心');
-    const btn = taskCenterElement('button', 'btn btn-primary', '打开 Stash-115 系统设置');
-    btn.type = 'button';
-    btn.addEventListener('click', () => openTaskCenter('settings'));
-    bar.append(info, btn);
-    host.insertAdjacentElement('afterbegin', bar);
-  }
+    // Capture baseline for real-time Dirty State engine
+    settingsBaselineMap = snapshotNormalizedFieldMap(panel);
 
-  function renderTaskCenter(payload) {
-    const badge = document.querySelector(`#${taskCenterNavId} .stash-task-center-badge`);
-    const summary = payload.summary || {};
-    const magnet = payload.magnet || {};
-    const running = (summary.active_jobs || 0) + (summary.active_postprocess || 0) + (magnet.running || 0);
-    const active = running + (summary.queued_jobs || 0);
-    if (badge) {
-      badge.textContent = active > 99 ? '99+' : String(active);
-      badge.hidden = !active;
-      badge.classList.toggle('active', active > 0);
-    }
-    if (!taskCenterOpen) return;
-    const content = ensureTaskCenterModal().querySelector('.stash-task-center-content');
-    content.replaceChildren();
-    const cards = taskCenterElement('div', 'stash-task-center-summary');
-    const cardValues = [
-      ['执行中', running],
-      ['等待处理', (summary.waiting_postprocess || 0) + (summary.queued_jobs || 0)],
-      ['待确认 / 暂停', summary.waiting_jobs || 0],
-      ['最近失败', (summary.failed_jobs || 0) + (summary.failed_postprocess || 0) + (magnet.failed || 0)],
-    ];
-    cardValues.forEach(([label, value]) => {
-      const card = taskCenterElement('div', 'stash-task-center-card');
-      card.append(taskCenterElement('span', '', label), taskCenterElement('strong', '', taskCenterNumber(value)));
-      cards.appendChild(card);
-    });
-    content.appendChild(cards);
-
-    const magnetSection = taskCenterElement('section', 'stash-task-center-section');
-    magnetSection.appendChild(taskCenterElement('h4', '', '磁链全量索引'));
-    const percent = Math.max(0, Math.min(100, Number(magnet.progress) || 0));
-    magnetSection.appendChild(taskCenterElement('div', 'stash-task-center-meta',
-      `实际完成 ${taskCenterNumber(magnet.completed_codes)} / ${taskCenterNumber(magnet.total_codes)}（${percent.toFixed(2)}%）`
-      + `｜游标覆盖 ${taskCenterNumber(magnet.cursor_codes)}｜排队 ${taskCenterNumber(magnet.queued)}｜抓取中 ${taskCenterNumber(magnet.running)}`));
-    const progress = taskCenterElement('div', 'stash-task-center-progress');
-    const progressValue = document.createElement('div');
-    progressValue.style.width = `${percent}%`;
-    progress.appendChild(progressValue);
-    magnetSection.appendChild(progress);
-    const sources = magnet.sources || {};
-    magnetSection.appendChild(taskCenterElement('div', 'stash-task-center-meta',
-      `本地已收录 ${taskCenterNumber(magnet.indexed_codes)} 个番号、${taskCenterNumber(magnet.magnets)} 条磁链`
-      + `｜Sukebei ${taskCenterNumber(sources.sukebei)}｜U9A9 ${taskCenterNumber(sources.u9a9)}`
-      + `｜无磁链 ${taskCenterNumber(magnet.no_magnet)}｜异常 ${taskCenterNumber(magnet.failed)}`));
-    if (magnet.current) magnetSection.appendChild(taskCenterElement('div', 'stash-task-center-meta',
-      `正在抓取：${magnet.current.code || ''}｜第 ${taskCenterNumber(magnet.current.attempts)} 次尝试`));
-    (magnet.recent_errors || []).slice(0, 3).forEach(error => {
-      magnetSection.appendChild(taskCenterElement('div', 'stash-task-center-error',
-        `${error.code || ''}：${error.error || ''}`));
-    });
-    if (magnet.total_error) magnetSection.appendChild(taskCenterElement('div', 'stash-task-center-error', magnet.total_error));
-    content.appendChild(magnetSection);
-
-    const jobsSection = taskCenterElement('section', 'stash-task-center-section');
-    jobsSection.appendChild(taskCenterElement('h4', '', '115 / M3U8 任务'));
-    const jobs = payload.jobs || [];
-    if (!jobs.length) jobsSection.appendChild(taskCenterElement('div', 'stash-task-center-empty', '暂无任务'));
-    jobs.slice(0, 20).forEach(job => {
-      const row = taskCenterElement('div', 'stash-task-center-row');
-      const head = taskCenterElement('div', 'stash-task-center-row-head');
-      const [status, tone] = taskCenterJobStatus(job);
-      head.appendChild(taskCenterStatus(status, tone));
-      const url = taskCenterJobUrl(job);
-      if (url) {
-        const link = taskCenterElement('a', '', taskCenterJobTitle(job));
-        link.href = url;
-        head.appendChild(link);
-      } else head.appendChild(taskCenterElement('strong', '', taskCenterJobTitle(job)));
-      head.appendChild(taskCenterElement('span', 'stash-task-center-time', taskCenterTime(job.updated_at)));
-      const actions = taskCenterElement('div', 'stash-task-center-actions');
-      [
-        ['pause', '暂停', '暂停当前任务'],
-        ['resume', '继续', '继续已暂停的任务'],
-        ['cancel', '取消', '取消当前任务'],
-      ].forEach(([action, label, title]) => {
-        const button = taskCenterElement('button', 'stash-task-center-action', label);
-        button.type = 'button';
-        button.dataset.taskAction = action;
-        button.title = title;
-        button.disabled = !taskCenterCanControl(job, action);
-        button.addEventListener('click', event => {
-          event.preventDefault();
-          taskCenterControlJob(job, action, Array.from(actions.querySelectorAll('button')));
-        });
-        actions.appendChild(button);
-      });
-      head.appendChild(actions);
-      row.appendChild(head);
-      const counts = job.counts || {};
-      const countText = [`进度 ${taskCenterNumber(job.processed)} / ${taskCenterNumber(job.total)}`];
-      if (counts.ready) countText.push(`待确认 ${taskCenterNumber(counts.ready)}`);
-      if (counts.index_pending) countText.push(`等待索引 ${taskCenterNumber(counts.index_pending)}`);
-      if (counts.success) countText.push(`成功 ${taskCenterNumber(counts.success)}`);
-      if (counts.failed) countText.push(`失败 ${taskCenterNumber(counts.failed)}`);
-      row.appendChild(taskCenterElement('div', 'stash-task-center-meta', countText.join('｜')));
-      if (job.error) row.appendChild(taskCenterElement('div', 'stash-task-center-error', job.error));
-      jobsSection.appendChild(row);
-    });
-    content.appendChild(jobsSection);
-
-    const postSection = taskCenterElement('section', 'stash-task-center-section');
-    postSection.appendChild(taskCenterElement('h4', '', '自动后处理'));
-    const postprocess = payload.postprocess || [];
-    if (!postprocess.length) postSection.appendChild(taskCenterElement('div', 'stash-task-center-empty', '暂无后处理任务'));
-    postprocess.slice(0, 20).forEach(job => {
-      const row = taskCenterElement('div', 'stash-task-center-row');
-      const head = taskCenterElement('div', 'stash-task-center-row-head');
-      const [status, tone] = taskCenterPostStatus(job);
-      head.appendChild(taskCenterStatus(status, tone));
-      const title = `${job.code || '未识别番号'}｜${job.title || job.selected_name || '后处理'}`;
-      if (/^\d+$/.test(String(job.scene_id))) {
-        const link = taskCenterElement('a', '', title);
-        link.href = `/scenes/${job.scene_id}`;
-        head.appendChild(link);
-      } else head.appendChild(taskCenterElement('strong', '', title));
-      head.appendChild(taskCenterElement('span', 'stash-task-center-time', taskCenterTime(job.updated_at)));
-      row.appendChild(head);
-      row.appendChild(taskCenterElement('div', 'stash-task-center-meta',
-        `${job.processing_kind || ''}｜${job.phase || job.status || ''}${job.selected_name ? `｜${job.selected_name}` : ''}`));
-      if (job.error) row.appendChild(taskCenterElement('div', 'stash-task-center-error', job.error));
-      postSection.appendChild(row);
-    });
-    content.appendChild(postSection);
-    content.appendChild(taskCenterElement('div', 'stash-task-center-meta', `更新于 ${taskCenterTime(payload.generated_at)}`));
-  }
-
-  function scheduleTaskCenterRefresh() {
-    if (taskCenterTimer) window.clearTimeout(taskCenterTimer);
-    const delay = taskCenterOpen ? 5000 : (document.hidden ? 60000 : 30000);
-    taskCenterTimer = window.setTimeout(refreshTaskCenter, delay);
-  }
-
-  async function refreshTaskCenter() {
-    if (taskCenterPending) return;
-    if (isLoginRoute()) {
-      scheduleTaskCenterRefresh();
-      return;
-    }
-    if (taskCenterTimer) window.clearTimeout(taskCenterTimer);
-    taskCenterPending = true;
-    try {
-      const payload = await fetchJson('/api/tasks');
-      taskCenterPayload = payload;
-      const modal = document.getElementById(taskCenterModalId);
-      if (modal) modal.querySelector('.stash-task-center-error').textContent = '';
-      renderTaskCenter(payload);
-    } catch (error) {
-      const modal = document.getElementById(taskCenterModalId);
-      if (modal && taskCenterOpen) modal.querySelector('.stash-task-center-error').textContent = error.message;
-    } finally {
-      taskCenterPending = false;
-      scheduleTaskCenterRefresh();
-    }
-  }
-
-  function installTaskCenter() {
-    let item = document.getElementById(taskCenterNavId);
-    if (!item) {
-      const nav = document.querySelector('.navbar-nav');
-      if (!nav) return;
-      const nativeItem = nav.querySelector(':scope > .nav-link');
-      const nativeButton = nativeItem ? nativeItem.querySelector('a') : null;
-      item = document.createElement('div');
-      item.id = taskCenterNavId;
-      item.className = nativeItem ? nativeItem.className : 'col-4 col-sm-3 col-md-2 col-lg-auto nav-link';
-      item.dataset.rbEventKey = 'stash-task-center';
-      const button = document.createElement('a');
-      button.href = '#';
-      button.className = nativeButton ? nativeButton.className : 'minimal p-4 p-xl-2 d-flex d-xl-inline-block flex-column justify-content-between align-items-center btn btn-primary';
-      button.setAttribute('role', 'button');
-      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      icon.setAttribute('class', 'svg-inline--fa fa-list-ul fa-icon nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0');
-      icon.setAttribute('viewBox', '0 0 512 512');
-      icon.setAttribute('aria-hidden', 'true');
-      const iconPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      iconPath.setAttribute('fill', 'currentColor');
-      iconPath.setAttribute('d', 'M64 144a48 48 0 1 0 0-96 48 48 0 1 0 0 96zM192 64c0-17.7 14.3-32 32-32H480c17.7 0 32 14.3 32 32s-14.3 32-32 32H224c-17.7 0-32-14.3-32-32zm0 160c0-17.7 14.3-32 32-32H480c17.7 0 32 14.3 32 32s-14.3 32-32 32H224c-17.7 0-32-14.3-32-32zm0 160c0-17.7 14.3-32 32-32H480c17.7 0 32 14.3 32 32s-14.3 32-32 32H224c-17.7 0-32-14.3-32-32zM64 464a48 48 0 1 0 0-96 48 48 0 1 0 0 96zm0-160a48 48 0 1 0 0-96 48 48 0 1 0 0 96z');
-      icon.appendChild(iconPath);
-      button.append(icon, taskCenterElement('span', '', '任务中心'));
-      const badge = taskCenterElement('span', 'stash-task-center-badge', '0');
-      badge.hidden = true;
-      button.appendChild(badge);
-      button.addEventListener('click', event => {
-        event.preventDefault();
-        openTaskCenter();
-      });
-      item.appendChild(button);
-      nav.appendChild(item);
-    }
-    if (!taskCenterStarted) {
-      taskCenterStarted = true;
-      refreshTaskCenter();
-    }
-  }
-
-  function ensureBatchDock(dockId, summaryId, label, titleText, positionClass) {
-    let dock = document.getElementById(dockId);
-    if (!dock || !dock.querySelector('.stash-115-batch-dock-body') || !dock.querySelector(`#${summaryId}`)) {
-      if (dock) dock.remove();
-      dock = document.createElement('section');
-      dock.id = dockId;
-      dock.className = `stash-115-batch-dock ${positionClass}`;
-      dock.setAttribute('role', 'region');
-      dock.setAttribute('aria-label', label);
-      const head = document.createElement('div');
-      head.className = 'stash-115-batch-dock-head';
-      const title = document.createElement('span');
-      title.className = 'stash-115-batch-dock-title';
-      title.textContent = titleText;
-      const summary = document.createElement('span');
-      summary.id = summaryId;
-      summary.className = 'stash-115-batch-dock-summary';
-      summary.setAttribute('aria-live', 'polite');
-      summary.setAttribute('aria-atomic', 'true');
-      head.append(title, summary);
-      const body = document.createElement('div');
-      body.className = 'stash-115-batch-dock-body';
-      dock.append(head, body);
-      document.body.appendChild(dock);
-    }
-    dock.classList.remove('stash-115-filter-batch-dock', 'stash-115-selection-batch-dock');
-    dock.classList.add('stash-115-batch-dock', positionClass);
-    return {
-      dock,
-      title: dock.querySelector('.stash-115-batch-dock-title'),
-      summary: dock.querySelector(`#${summaryId}`),
-      body: dock.querySelector('.stash-115-batch-dock-body'),
+    const onFormMutate = event => {
+      const tgt = event.target;
+      if (tgt instanceof Element) {
+        const name = tgt.getAttribute('name') || '';
+        if (['cd2.cloud_root', 'paths.cd2_fuse_mount_root', 'paths.offline_drop_rel'].includes(name)) {
+          updateDerivedPreview();
+        }
+        if ([
+          'cd2.enabled', 'cd2.auth_mode', 'paths.stash_media_mappings',
+          'stash.trust_same_origin_proxy', 'stash.extra_allowed_origins',
+          'network.enable_m3u8', 'network.enable_missav', 'network.flaresolverr_url',
+          'sources.prefetch_enabled', 'library_marker.enabled',
+          'postprocess.enabled', 'postprocess.driver',
+          'jhs.enabled', 'jhs.fallback_url', 'jhs.tls_hostname',
+        ].includes(name)) {
+          if (event.type === 'change') closeActiveSettingsHelp();
+          syncSettingsVisibility(panel);
+        }
+      }
+      updateSettingsDirtyState(panel);
     };
+    wrap.addEventListener('input', onFormMutate);
+    wrap.addEventListener('change', onFormMutate);
+
+    syncSettingsVisibility(panel);
+    updateSettingsDirtyState(panel);
   }
 
-  let batchDockCardObserver = null;
-  let batchDockObservedCard = null;
-
-  function applyBatchDockCardWidth(card) {
-    const cardWidth = card ? Math.floor(card.getBoundingClientRect().width) : 0;
-    if (cardWidth > 0) {
-      document.documentElement.style.setProperty(sceneCardWidthProperty, `${cardWidth}px`);
-    } else {
-      document.documentElement.style.removeProperty(sceneCardWidthProperty);
-    }
-  }
-
-  function syncBatchDockWidth() {
-    let card = null;
-    for (const candidate of document.querySelectorAll('.scene-card')) {
-      if (candidate.getBoundingClientRect().width > 0) {
-        card = candidate;
-        break;
-      }
-    }
-    applyBatchDockCardWidth(card);
-    if (!card) {
-      if (batchDockCardObserver) batchDockCardObserver.disconnect();
-      batchDockCardObserver = null;
-      batchDockObservedCard = null;
-      return;
-    }
-    if (batchDockCardObserver && batchDockObservedCard === card) return;
-    if (batchDockCardObserver) batchDockCardObserver.disconnect();
-    batchDockObservedCard = card;
-    batchDockCardObserver = new ResizeObserver(() => {
-      if (batchDockObservedCard && batchDockObservedCard.isConnected) {
-        applyBatchDockCardWidth(batchDockObservedCard);
-      }
-    });
-    batchDockCardObserver.observe(card);
-  }
-
-  function ensureBatchScopeNote() {
-    let note = document.getElementById(batchScopeNoteId);
-    if (!note) {
-      note = document.createElement('div');
-      note.id = batchScopeNoteId;
-      note.className = 'stash-115-batch-scope-note';
-      const scope = document.createElement('strong');
-      scope.textContent = '整个筛选范围';
-      const detail = document.createElement('span');
-      detail.textContent = '自动跳过已标记';
-      note.append(scope, detail);
-    }
-    return note;
-  }
-
-  function setBatchDockChildren(body, children) {
-    const current = [...body.children];
-    if (current.length === children.length && children.every((child, index) => current[index] === child)) return;
-    body.replaceChildren(...children);
-  }
-
+  /* Global Installer, Cross-Tab Sync & Anti-Self-Trigger MutationObserver */
   function installButtons() {
     loadUiBootstrap();
     if (isLoginRoute()) return;
@@ -4324,141 +5632,11 @@
     installPluginSettingsShortcut();
     installPrivacyModeToggle();
     installCategoryBoards();
+    const scene = sceneInfo();
+    installSceneActionBar(scene);
     installAv123Playback();
     installLibraryBadges();
-    const scene = sceneInfo();
-    installTagMultiSelect(scene);
-    const oldSceneButton = document.getElementById(sceneButtonId);
-    if (scene) {
-      const button = oldSceneButton || document.createElement('button');
-      button.id = sceneButtonId;
-      button.type = 'button';
-      button.className = 'btn btn-primary stash-115-inline';
-      button.textContent = '转存到 115';
-      button.title = '在 Stash 内查询磁链并确认转存';
-      button.onclick = () => openJob('scene', scene.id);
-      document.querySelectorAll('h1.stash-115-title-row').forEach(heading => {
-        if (heading !== scene.heading) heading.classList.remove('stash-115-title-row');
-      });
-      if (scene.heading) {
-        scene.heading.classList.add('stash-115-title-row');
-        button.classList.remove('stash-115-scene-fallback');
-        if (button.parentElement !== scene.heading) scene.heading.appendChild(button);
-      } else if (scene.anchor) {
-        button.classList.remove('stash-115-scene-fallback');
-        if (button.previousElementSibling !== scene.anchor) scene.anchor.insertAdjacentElement('afterend', button);
-      } else {
-        button.classList.add('stash-115-scene-fallback');
-        if (!button.isConnected) document.body.appendChild(button);
-      }
-    } else if (oldSceneButton) {
-      oldSceneButton.remove();
-      document.querySelectorAll('h1.stash-115-title-row').forEach(heading => heading.classList.remove('stash-115-title-row'));
-    }
-    installJhsStatusButtons();
-
-    const category = categoryInfo();
-    const sceneList = isSceneList();
-    if (category || sceneList) syncBatchDockWidth();
-    const oldBatchButton = document.getElementById(batchButtonId);
-    const oldSelectedBatchButton = document.getElementById(selectedBatchButtonId);
-    const oldPageSelectionToolbar = document.getElementById(pageSelectionToolbarId);
-    const oldFilterBatchDock = document.getElementById(filterBatchDockId);
-    const oldSelectedBatchDock = document.getElementById(selectedBatchDockId);
-    const oldBatchScopeNote = document.getElementById(batchScopeNoteId);
-    if (category || sceneList) {
-      const filterDockParts = ensureBatchDock(
-        filterBatchDockId,
-        filterBatchDockSummaryId,
-        '筛选转存',
-        '筛选转存',
-        'stash-115-filter-batch-dock',
-      );
-      const legacyTransferRow = oldFilterBatchDock && oldFilterBatchDock.querySelector('.stash-115-batch-transfer-row');
-      if (legacyTransferRow) legacyTransferRow.remove();
-      const button = oldBatchButton || document.createElement('button');
-      button.id = batchButtonId;
-      button.type = 'button';
-      if (sceneList) {
-        const selectedDockParts = ensureBatchDock(
-          selectedBatchDockId,
-          selectedBatchDockSummaryId,
-          '勾选转存',
-          '勾选转存',
-          'stash-115-selection-batch-dock',
-        );
-        button.className = 'btn btn-secondary stash-115-category stash-115-batch-scope-button';
-        button.textContent = '当前筛选全部转存115';
-        button.title = '对整个当前筛选结果创建任务；会读取全部分页，并自动跳过已有状态标记的影片';
-        button.onclick = openCurrentFilterJob;
-        filterDockParts.title.textContent = '筛选转存';
-        filterDockParts.summary.textContent = '全部分页';
-        filterDockParts.summary.classList.remove('has-selection');
-        const selectedButton = oldSelectedBatchButton || document.createElement('button');
-        selectedButton.id = selectedBatchButtonId;
-        selectedButton.type = 'button';
-        selectedButton.className = 'btn btn-primary stash-115-selected-batch stash-115-batch-primary';
-        selectedButton.onclick = openSelectedScenesJob;
-        const selectedCount = selectedSceneIds().length;
-        const label = `转存已勾选 (${selectedCount})`;
-        if (selectedButton.textContent !== label) selectedButton.textContent = label;
-        selectedButton.disabled = selectedCount === 0;
-        selectedButton.title = selectedCount
-          ? `仅解析并转存当前页面勾选的 ${selectedCount} 部未标记影片`
-          : '先使用 Stash 影片卡片上的复选框勾选影片';
-        selectedDockParts.title.textContent = '勾选转存';
-        selectedDockParts.summary.textContent = selectedCount ? `已勾选 ${selectedCount} 部` : '尚未勾选';
-        selectedDockParts.summary.classList.toggle('has-selection', selectedCount > 0);
-        const toolbar = oldPageSelectionToolbar || document.createElement('div');
-        toolbar.id = pageSelectionToolbarId;
-        toolbar.className = 'stash-115-page-selection';
-        if (!oldPageSelectionToolbar) {
-          const selectButton = document.createElement('button');
-          selectButton.id = selectPageButtonId;
-          selectButton.type = 'button';
-          selectButton.className = 'btn btn-secondary';
-          selectButton.textContent = '全选本页';
-          selectButton.title = '只勾选当前页面没有任何状态标记的影片，不包含后续分页';
-          selectButton.onclick = () => changePageSelection(false);
-          const invertButton = document.createElement('button');
-          invertButton.id = invertPageButtonId;
-          invertButton.type = 'button';
-          invertButton.className = 'btn btn-secondary';
-          invertButton.textContent = '反选本页';
-          invertButton.title = '反转当前页面影片的勾选状态';
-          invertButton.onclick = () => changePageSelection(true);
-          toolbar.append(selectButton, invertButton);
-        }
-        const hasSceneCheckboxes = sceneSelectionCheckboxes().length > 0;
-        toolbar.querySelector(`#${selectPageButtonId}`).disabled = !hasSceneCheckboxes;
-        toolbar.querySelector(`#${invertPageButtonId}`).disabled = !hasSceneCheckboxes;
-        const scopeNote = ensureBatchScopeNote();
-        button.setAttribute('aria-describedby', batchScopeNoteId);
-        setBatchDockChildren(selectedDockParts.body, [toolbar, selectedButton]);
-        setBatchDockChildren(filterDockParts.body, [button, scopeNote]);
-      } else {
-        if (oldSelectedBatchDock) oldSelectedBatchDock.remove();
-        if (oldSelectedBatchButton) oldSelectedBatchButton.remove();
-        if (oldPageSelectionToolbar) oldPageSelectionToolbar.remove();
-        if (oldBatchScopeNote) oldBatchScopeNote.remove();
-        button.className = 'btn btn-primary stash-115-category stash-115-batch-primary';
-        button.textContent = `本${category.label}全部转存115`;
-        button.title = `读取本${category.label}的全部影片分页；已有状态标记的影片自动跳过`;
-        button.removeAttribute('aria-describedby');
-        button.onclick = () => openJob(category.kind, category.id);
-        filterDockParts.title.textContent = `${category.label}批量操作`;
-        filterDockParts.summary.textContent = '自动跳过标记';
-        filterDockParts.summary.classList.remove('has-selection');
-        setBatchDockChildren(filterDockParts.body, [button]);
-      }
-    } else {
-      if (oldFilterBatchDock) oldFilterBatchDock.remove();
-      if (oldSelectedBatchDock) oldSelectedBatchDock.remove();
-      if (oldBatchButton) oldBatchButton.remove();
-      if (oldSelectedBatchButton) oldSelectedBatchButton.remove();
-      if (oldPageSelectionToolbar) oldPageSelectionToolbar.remove();
-      if (oldBatchScopeNote) oldBatchScopeNote.remove();
-    }
+    installCommandDock();
   }
 
   normalizeInitialDateSort();
@@ -4467,8 +5645,12 @@
   function scheduleInstall() {
     if (scheduled) return;
     scheduled = true;
-    window.setTimeout(() => { scheduled = false; installButtons(); }, 150);
+    window.setTimeout(() => {
+      scheduled = false;
+      installButtons();
+    }, 150);
   }
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', scheduleInstall);
     document.addEventListener('DOMContentLoaded', scheduleSceneListReturnRestore);
@@ -4476,6 +5658,7 @@
     scheduleInstall();
     scheduleSceneListReturnRestore();
   }
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       jhsMarkersForceRefresh = true;
@@ -4483,38 +5666,49 @@
       if (taskCenterStarted) refreshTaskCenter();
     }
   });
+
   window.addEventListener('pageshow', () => {
     jhsMarkersForceRefresh = true;
     installLibraryBadges();
   });
+
   window.addEventListener('storage', event => {
     if (event.key === privacyModeStorageKey) applyPrivacyMode(event.newValue === '1', false);
+    if (event.key === themeStorageKey && event.newValue) applyTheme(event.newValue, false);
+    if (event.key === commandDockMinStorageKey) setCommandDockMinimized(event.newValue === '1', false);
   });
+
   document.addEventListener('change', event => {
-    if (event.target.matches('.scene-list input[type="checkbox"]')) {
+    if (event.target instanceof Element && event.target.matches('.scene-list input[type="checkbox"]')) {
       const entry = sceneSelectionCheckboxes().find(value => value.checkbox === event.target);
       if (entry && entry.checkbox.checked && sceneEntryHasMarker(entry)) entry.checkbox.checked = false;
       scheduleInstall();
     }
   });
+
   window.addEventListener('popstate', () => {
     scheduleInstall();
     scheduleSceneListReturnRestore();
   });
   window.addEventListener('resize', scheduleInstall);
   document.addEventListener('click', saveSceneListReturn, true);
-  const ownUiSelector = [
-    sceneButtonId, filterBatchDockId, selectedBatchDockId, batchScopeNoteId, batchButtonId,
-    selectedBatchButtonId, pageSelectionToolbarId,
+
+  const ownUiSelector = '[data-s115-ui="1"],' + [
+    commandDockId, sceneActionBarId, sceneButtonId, batchButtonId,
+    selectedBatchButtonId, clearSelectionButtonId, pageSelectionToolbarId,
+    selectPageButtonId, invertPageButtonId,
     categoryBoardsId, tagToggleId, tagBarId, av123ButtonId, av123NoFileId,
-    av123OverlayId, modalId, taskCenterNavId, taskCenterModalId, pluginSettingsShortcutId,
+    av123OverlayId, modalId, taskCenterNavId, taskCenterModalId,
+    pluginSettingsShortcutId, jhsGlobalStatusErrorId,
   ].map(id => `#${id}`).join(',')
     + `,#stash-jhs-status-buttons,.stash-library-card-status,.${privacyModeSlotClass},.${privacyModeHiddenClass},`
     + `.${libraryBadgeClass},.stash-settings-popover`;
+
   new MutationObserver(mutations => {
     const hasExternalChange = mutations.some(mutation => {
       const target = mutation.target.nodeType === Node.ELEMENT_NODE
-        ? mutation.target : mutation.target.parentElement;
+        ? mutation.target
+        : mutation.target.parentElement;
       return !target || !target.closest(ownUiSelector);
     });
     if (hasExternalChange) scheduleInstall();
