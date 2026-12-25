@@ -56,11 +56,16 @@ class StashClient:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     @classmethod
-    def from_config(cls, cfg: Optional[dict[str, Any]] = None, cookie: str = "") -> "StashClient":
+    def from_config(
+        cls,
+        cfg: Optional[dict[str, Any]] = None,
+        cookie: str = "",
+        api_key: str = "",
+    ) -> "StashClient":
         cfg = cfg or stash115_config.get_config()
         return cls(
             endpoint=cfg["stash"]["graphql_url"],
-            api_key=cfg["stash"].get("api_key", ""),
+            api_key=(api_key or cfg["stash"].get("api_key", "")),
             cookie=cookie,
         )
 
@@ -115,6 +120,281 @@ class StashClient:
 def _sqlite_ro_available(sqlite_path: str) -> bool:
     path = (sqlite_path or "").strip()
     return bool(path and os.path.isfile(path) and os.path.getsize(path) > 0)
+
+
+_UNARY_FILTER_MODIFIERS = frozenset({"IS_NULL", "NOT_NULL"})
+_IGNORED_FIND_KEYS = frozenset({"sort", "sortby", "sortdir", "direction", "page", "per_page"})
+
+
+def is_effective_scene_filter(criterion: Any) -> bool:
+    """Recursively check if a Stash SceneFilterType structure contains any real filter condition."""
+    if criterion is None:
+        return False
+    if isinstance(criterion, bool):
+        return True
+    if isinstance(criterion, (int, float)):
+        return True
+    if isinstance(criterion, str):
+        return bool(criterion.strip())
+    if isinstance(criterion, (list, tuple, set)):
+        return any(is_effective_scene_filter(item) for item in criterion)
+    if isinstance(criterion, dict):
+        if not criterion:
+            return False
+        if "modifier" in criterion and set(criterion.keys()) <= {
+            "modifier", "value", "value2", "excludes", "depth"
+        }:
+            mod = str(criterion.get("modifier") or "").strip().upper()
+            if mod in _UNARY_FILTER_MODIFIERS:
+                return True
+            for vk in ("value", "value2", "excludes"):
+                if is_effective_scene_filter(criterion.get(vk)):
+                    return True
+            return False
+        for key, val in criterion.items():
+            key_str = str(key).strip()
+            if key_str.lower() in _IGNORED_FIND_KEYS:
+                continue
+            if is_effective_scene_filter(val):
+                return True
+        return False
+    return False
+
+
+def _extract_single_tag_filter_id(scene_filter_dict: dict[str, Any]) -> str:
+    """If scene_filter is purely a single exact INCLUDES tag filter without depth/excludes, return tag_id."""
+    active_keys = [
+        k for k, v in (scene_filter_dict or {}).items()
+        if str(k).strip().lower() not in _IGNORED_FIND_KEYS and is_effective_scene_filter(v)
+    ]
+    if active_keys != ["tags"]:
+        return ""
+    tag_crit = scene_filter_dict.get("tags")
+    if not isinstance(tag_crit, dict):
+        return ""
+    if str(tag_crit.get("modifier") or "").strip().upper() != "INCLUDES":
+        return ""
+    if tag_crit.get("excludes") or tag_crit.get("depth") not in (None, 0, "0"):
+        return ""
+    values = tag_crit.get("value")
+    if isinstance(values, list) and len(values) == 1 and re.fullmatch(r"\d+", str(values[0])):
+        return str(values[0])
+    return ""
+
+
+def estimate_scene_count(
+    kind: str,
+    entity_id: str,
+    filter_spec: Optional[dict[str, Any]] = None,
+    marked_labels: Iterable[str] = (),
+    cfg: Optional[dict[str, Any]] = None,
+    cookie: str = "",
+    api_key: str = "",
+) -> dict[str, Any]:
+    """Lightweight read-only scene count & unmarked estimate (SQLite RO first, GraphQL per_page:1 fallback)."""
+    cfg = cfg or stash115_config.get_config()
+    sqlite_path = str(cfg["stash"].get("sqlite_ro_path") or "").strip()
+    label_list = sorted({str(lbl).strip() for lbl in marked_labels if str(lbl).strip()})
+
+    search_q = ""
+    scene_filter_dict: dict[str, Any] = {}
+    if kind == "filter":
+        spec = filter_spec if isinstance(filter_spec, dict) else {}
+        search_q = str(spec.get("q") or "")
+        raw_sf = spec.get("scene_filter")
+        scene_filter_dict = raw_sf if isinstance(raw_sf, dict) else {}
+    elif kind in {"performer", "studio", "tag", "group"}:
+        field_map = {
+            "performer": "performers",
+            "studio": "studios",
+            "tag": "tags",
+            "group": "groups",
+        }
+        scene_filter_dict = {field_map[kind]: {"value": [str(entity_id)], "modifier": "INCLUDES"}}
+
+    is_empty = bool(
+        kind == "filter"
+        and not search_q.strip()
+        and not is_effective_scene_filter(scene_filter_dict)
+    )
+
+    if _sqlite_ro_available(sqlite_path):
+        try:
+            stash_uri = "file:" + os.path.abspath(sqlite_path) + "?mode=ro"
+            with sqlite3.connect(stash_uri, uri=True, timeout=5) as stash_db:
+                lbl_marks = ",".join("?" for _ in label_list)
+                not_marked_sql = (
+                    f"NOT EXISTS (SELECT 1 FROM scenes_tags st JOIN tags t ON t.id=st.tag_id "
+                    f"WHERE st.scene_id={{scene_col}} AND t.name IN ({lbl_marks}))"
+                    if label_list
+                    else ""
+                )
+                if kind == "scene" and re.fullmatch(r"\d+", str(entity_id)):
+                    matched = int(
+                        stash_db.execute("SELECT count(*) FROM scenes WHERE id=?", (int(entity_id),)).fetchone()[0]
+                    )
+                    if matched and label_list:
+                        unmarked = int(
+                            stash_db.execute(
+                                f"SELECT count(*) FROM scenes s WHERE s.id=? AND {not_marked_sql.format(scene_col='s.id')}",
+                                [int(entity_id), *label_list],
+                            ).fetchone()[0]
+                        )
+                    else:
+                        unmarked = matched
+                    return {
+                        "is_empty_filter": False,
+                        "matched_total": matched,
+                        "unmarked_estimate": max(0, unmarked),
+                        "count_source": "sqlite_ro",
+                    }
+
+                if is_empty:
+                    matched = int(stash_db.execute("SELECT count(*) FROM scenes").fetchone()[0])
+                    if label_list:
+                        marked = int(
+                            stash_db.execute(
+                                "SELECT count(DISTINCT st.scene_id) FROM scenes_tags st "
+                                f"JOIN tags t ON t.id=st.tag_id WHERE t.name IN ({lbl_marks})",
+                                label_list,
+                            ).fetchone()[0]
+                        )
+                    else:
+                        marked = 0
+                    return {
+                        "is_empty_filter": True,
+                        "matched_total": matched,
+                        "unmarked_estimate": max(0, matched - marked),
+                        "count_source": "sqlite_ro",
+                    }
+
+                if kind == "performer" and re.fullmatch(r"\d+", str(entity_id)):
+                    pid = int(entity_id)
+                    matched = int(
+                        stash_db.execute(
+                            "SELECT count(DISTINCT scene_id) FROM performers_scenes WHERE performer_id=?",
+                            (pid,),
+                        ).fetchone()[0]
+                    )
+                    if label_list:
+                        unmarked = int(
+                            stash_db.execute(
+                                "SELECT count(DISTINCT ps.scene_id) FROM performers_scenes ps "
+                                f"WHERE ps.performer_id=? AND {not_marked_sql.format(scene_col='ps.scene_id')}",
+                                [pid, *label_list],
+                            ).fetchone()[0]
+                        )
+                    else:
+                        unmarked = matched
+                    return {
+                        "is_empty_filter": False,
+                        "matched_total": matched,
+                        "unmarked_estimate": max(0, unmarked),
+                        "count_source": "sqlite_ro",
+                    }
+
+                if kind == "studio" and re.fullmatch(r"\d+", str(entity_id)):
+                    sid = int(entity_id)
+                    matched = int(
+                        stash_db.execute("SELECT count(*) FROM scenes WHERE studio_id=?", (sid,)).fetchone()[0]
+                    )
+                    if label_list:
+                        unmarked = int(
+                            stash_db.execute(
+                                "SELECT count(*) FROM scenes s "
+                                f"WHERE s.studio_id=? AND {not_marked_sql.format(scene_col='s.id')}",
+                                [sid, *label_list],
+                            ).fetchone()[0]
+                        )
+                    else:
+                        unmarked = matched
+                    return {
+                        "is_empty_filter": False,
+                        "matched_total": matched,
+                        "unmarked_estimate": max(0, unmarked),
+                        "count_source": "sqlite_ro",
+                    }
+
+                if kind == "group" and re.fullmatch(r"\d+", str(entity_id)):
+                    gid = int(entity_id)
+                    matched = int(
+                        stash_db.execute(
+                            "SELECT count(DISTINCT scene_id) FROM groups_scenes WHERE group_id=?",
+                            (gid,),
+                        ).fetchone()[0]
+                    )
+                    if label_list:
+                        unmarked = int(
+                            stash_db.execute(
+                                "SELECT count(DISTINCT gs.scene_id) FROM groups_scenes gs "
+                                f"WHERE gs.group_id=? AND {not_marked_sql.format(scene_col='gs.scene_id')}",
+                                [gid, *label_list],
+                            ).fetchone()[0]
+                        )
+                    else:
+                        unmarked = matched
+                    return {
+                        "is_empty_filter": False,
+                        "matched_total": matched,
+                        "unmarked_estimate": max(0, unmarked),
+                        "count_source": "sqlite_ro",
+                    }
+
+                single_tag_id = (
+                    str(entity_id)
+                    if kind == "tag" and re.fullmatch(r"\d+", str(entity_id))
+                    else (_extract_single_tag_filter_id(scene_filter_dict) if kind == "filter" and not search_q.strip() else "")
+                )
+                if single_tag_id:
+                    tid = int(single_tag_id)
+                    matched = int(
+                        stash_db.execute(
+                            "SELECT count(DISTINCT scene_id) FROM scenes_tags WHERE tag_id=?",
+                            (tid,),
+                        ).fetchone()[0]
+                    )
+                    if label_list:
+                        unmarked = int(
+                            stash_db.execute(
+                                "SELECT count(DISTINCT sc.scene_id) FROM scenes_tags sc "
+                                f"WHERE sc.tag_id=? AND {not_marked_sql.format(scene_col='sc.scene_id')}",
+                                [tid, *label_list],
+                            ).fetchone()[0]
+                        )
+                    else:
+                        unmarked = matched
+                    return {
+                        "is_empty_filter": False,
+                        "matched_total": matched,
+                        "unmarked_estimate": max(0, unmarked),
+                        "count_source": "sqlite_ro",
+                    }
+        except sqlite3.Error:
+            pass
+
+    # GraphQL count-only path (never requests scenes list!)
+    client = StashClient.from_config(cfg, cookie=cookie, api_key=api_key)
+    if kind == "scene":
+        data = client.request("query($id: ID!) { findScene(id: $id) { id } }", {"id": str(entity_id)}, timeout=15)
+        matched = 1 if (data.get("findScene") or {}).get("id") else 0
+    elif is_empty:
+        data = client.request("query { findScenes(filter: {page: 1, per_page: 1}) { count } }", timeout=30)
+        matched = int(((data.get("findScenes") or {}).get("count")) or 0)
+    else:
+        data = client.request(
+            """query($filter: SceneFilterType, $q: String) {
+              findScenes(filter: {page: 1, per_page: 1, q: $q}, scene_filter: $filter) { count }
+            }""",
+            {"filter": scene_filter_dict, "q": search_q},
+            timeout=30,
+        )
+        matched = int(((data.get("findScenes") or {}).get("count")) or 0)
+    return {
+        "is_empty_filter": is_empty,
+        "matched_total": max(0, matched),
+        "unmarked_estimate": max(0, matched),
+        "count_source": "graphql",
+    }
 
 
 def query_marked_scene_ids(

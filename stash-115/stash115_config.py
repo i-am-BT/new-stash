@@ -303,6 +303,8 @@ def standard_defaults() -> dict[str, Any]:
             "cache_ttl": 60.0,
         },
         "workers": {
+            "filter_confirm_threshold": 500,
+            "max_filter_batch_size": 2000,
             "shadow_readonly": False,
             "jhs_sync_enabled": False,
             "library_marker_enabled": False,
@@ -501,6 +503,12 @@ def env_defaults() -> dict[str, Any]:
     else:
         cfg["jhs"]["enabled"] = bool(cfg["jhs"]["password"] and (cfg["jhs"]["primary_url"] or cfg["jhs"]["fallback_url"]))
 
+    cfg["workers"]["filter_confirm_threshold"] = min(
+        10000, _env_int("STASH_115_FILTER_CONFIRM_THRESHOLD", cfg["workers"]["filter_confirm_threshold"], 10)
+    )
+    cfg["workers"]["max_filter_batch_size"] = min(
+        20000, _env_int("STASH_115_MAX_FILTER_BATCH_SIZE", cfg["workers"]["max_filter_batch_size"], 50)
+    )
     cfg["workers"]["shadow_readonly"] = is_forced_shadow_mode() or _env_bool("WORKER_SHADOW_READONLY", False)
     cfg["workers"]["jhs_sync_enabled"] = _env_bool("WORKER_JHS_SYNC_ENABLED", False)
     cfg["workers"]["library_marker_enabled"] = _env_bool("WORKER_LIBRARY_MARKER_ENABLED", False)
@@ -629,6 +637,18 @@ def _normalize_config(cfg: dict[str, Any]) -> dict[str, Any]:
     cfg["jhs"]["username"] = str(cfg["jhs"].get("username") or "admin").strip() or "admin"
     cfg["jhs"]["timeout"] = max(2.0, float(cfg["jhs"].get("timeout") or 8.0))
     cfg["jhs"]["cache_ttl"] = max(5.0, float(cfg["jhs"].get("cache_ttl") or 60.0))
+
+    try:
+        raw_confirm_threshold = int(cfg["workers"].get("filter_confirm_threshold") or 500)
+    except (TypeError, ValueError):
+        raw_confirm_threshold = 500
+    cfg["workers"]["filter_confirm_threshold"] = min(10000, max(10, raw_confirm_threshold))
+
+    try:
+        raw_max_batch_size = int(cfg["workers"].get("max_filter_batch_size") or 2000)
+    except (TypeError, ValueError):
+        raw_max_batch_size = 2000
+    cfg["workers"]["max_filter_batch_size"] = min(20000, max(50, raw_max_batch_size))
 
     if is_forced_shadow_mode():
         cfg["workers"]["shadow_readonly"] = True
@@ -808,6 +828,11 @@ class ConfigCenter:
                 "cd2_offline_target_masked": derived["cd2_offline_target_masked"],
                 "local_drop_dir": derived["local_drop_dir"],
                 "m3u8_output_dir": derived["m3u8_output_dir"],
+            },
+            "batch_limits": {
+                "filter_confirm_threshold": int(cfg["workers"]["filter_confirm_threshold"]),
+                "max_filter_batch_size": int(cfg["workers"]["max_filter_batch_size"]),
+                "max_selection_size": 1000,
             },
         }
 

@@ -223,7 +223,7 @@ class MagnetIndex:
             )
             return True
 
-    def lookup(self, record: dict[str, Any]) -> dict[str, Any]:
+    def lookup(self, record: dict[str, Any], priority: int = 0) -> dict[str, Any]:
         code = normalize_code(record.get("code"))
         if not code:
             return {
@@ -253,7 +253,7 @@ class MagnetIndex:
             else:
                 status = "index_pending"
         if status == "index_pending":
-            self.enqueue(record)
+            self.enqueue(record, priority=int(priority))
         error = str(state["error"] or "") if state else ""
         return {
             **record, "source": "none", "candidates": [], "source_results": source_results,
@@ -378,16 +378,21 @@ class MagnetIndex:
             "detail_status": "source_error", "detail_error": error,
         })
 
-    def retry(self, code: str) -> bool:
+    def retry(self, code: str, priority: int = 0) -> bool:
         normalized = normalize_code(code)
         with self.lock, self.connect() as conn:
             state = self._request(conn, normalized)
             if state is None:
                 return False
+            next_prio = (
+                min(int(priority), int(state["priority"]))
+                if state["status"] in {"queued", "resolving"}
+                else int(priority)
+            )
             conn.execute(
-                "UPDATE magnet_requests SET status='queued',priority=0,error='',"
+                "UPDATE magnet_requests SET status='queued',priority=?,error='',"
                 "next_attempt_at=0,updated_at=? WHERE code=?",
-                (time.time(), state["code"]),
+                (next_prio, time.time(), state["code"]),
             )
             return True
 

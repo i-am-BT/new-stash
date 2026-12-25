@@ -10,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import io
+import itertools
 import json
 import os
 import queue
@@ -143,8 +144,21 @@ POSTPROCESS_NOTICE_SECONDS = max(30, int(os.environ.get("STASH_115_POSTPROCESS_N
 
 app = Flask(__name__)
 db_lock = threading.RLock()
-work_queue: queue.Queue[str] = queue.Queue()
-m3u8_queue: queue.Queue[str] = queue.Queue()
+PREVIEW_YIELD_SLICE = 20
+ITEM_INSERT_CHUNK_SIZE = 200
+scene_work_queue: queue.PriorityQueue[tuple[int, int, str]] = queue.PriorityQueue()
+batch_work_queue: queue.PriorityQueue[tuple[int, int, str]] = queue.PriorityQueue()
+m3u8_queue: queue.PriorityQueue[tuple[int, int, str]] = queue.PriorityQueue()
+enqueue_seq = itertools.count(1)
+queue_state_lock = threading.Lock()
+queued_job_ids: set[str] = set()
+in_flight_job_ids: set[str] = set()
+pending_requeue_job_ids: set[str] = set()
+apply_lock = threading.Lock()
+apply_wait_lock = threading.Lock()
+scene_apply_waiting = 0
+batch_apply_resume_event = threading.Event()
+batch_apply_resume_event.set()
 auth_cache: dict[str, float] = {}
 auth_lock = threading.Lock()
 playback_lock = threading.RLock()
@@ -249,10 +263,14 @@ def current_jhs_labels(cfg: dict[str, Any] | None = None) -> dict[str, str]:
     return stash115_config.jhs_status_labels(cfg or stash115_config.get_config())
 
 
+def transfer_marked_labels(cfg: dict[str, Any] | None = None) -> set[str]:
+    cfg = cfg or stash115_config.get_config()
+    return set(current_jhs_labels(cfg).values())
+
+
 def transfer_marked_scene_ids(scene_ids) -> set[str]:
     cfg = stash115_config.get_config()
-    labels = set(current_jhs_labels(cfg).values())
-    return stash_client_mod.query_marked_scene_ids(scene_ids, labels, cfg=cfg)
+    return stash_client_mod.query_marked_scene_ids(scene_ids, transfer_marked_labels(cfg), cfg=cfg)
 
 
 def exact_tag_id(name: str) -> str:
@@ -826,9 +844,9 @@ def resolve_japanese_magnets(source_record):
     return resolved
 
 
-def lookup_japanese_magnets(source_record):
+def lookup_japanese_magnets(source_record, priority: int = 0):
     assert magnet_index_store is not None
-    result = magnet_index_store.lookup(source_record)
+    result = magnet_index_store.lookup(source_record, priority=int(priority))
     if result.get("detail_status") == "index_pending":
         magnet_wakeup.set()
     return result
@@ -1631,7 +1649,186 @@ def scene_filter(kind, entity_id):
     return {field: {"value": [entity_id], "modifier": "INCLUDES"}}
 
 
-def collect_scenes(kind, entity_id, filter_spec=None):
+_FILTER_FIELD_LABELS: dict[str, str] = {
+    "tags": "标签",
+    "tag_count": "标签数",
+    "performers": "演员",
+    "performer_tags": "演员标签",
+    "performer_count": "演员数",
+    "performer_favorite": "收藏演员",
+    "performer_age": "演员年龄",
+    "studios": "厂商",
+    "groups": "系列",
+    "movies": "系列",
+    "galleries": "图集",
+    "url": "网址",
+    "code": "番号",
+    "title": "标题",
+    "details": "简介",
+    "director": "导演",
+    "resolution": "分辨率",
+    "date": "日期",
+    "created_at": "入库时间",
+    "updated_at": "更新时间",
+    "rating100": "评分",
+    "organized": "已整理",
+    "stash_id_endpoint": "StashID",
+    "duration": "时长",
+    "file_count": "文件数",
+    "has_markers": "标记",
+    "is_missing": "缺失项",
+    "video_codec": "编码",
+    "orientation": "画幅",
+    "o_counter": "计数",
+    "play_count": "播放数",
+}
+
+
+def _is_effective_scene_filter(criterion: Any) -> bool:
+    return stash_client_mod.is_effective_scene_filter(criterion)
+
+
+def _collect_filter_field_labels(criterion: Any) -> list[str]:
+    if not isinstance(criterion, dict) or not criterion:
+        return []
+    labels: list[str] = []
+    for key, val in criterion.items():
+        k_str = str(key).strip()
+        if k_str.lower() in {"sort", "sortby", "sortdir", "direction", "page", "per_page"}:
+            continue
+        k_upper = k_str.upper()
+        if k_upper in {"AND", "OR", "NOT"}:
+            if isinstance(val, list):
+                for sub in val:
+                    labels.extend(_collect_filter_field_labels(sub))
+            elif isinstance(val, dict):
+                labels.extend(_collect_filter_field_labels(val))
+            continue
+        if not _is_effective_scene_filter(val):
+            continue
+        if k_str == "url" and isinstance(val, dict) and "javdb.com/v/" in str(val.get("value") or "").lower():
+            labels.append("欧美")
+        else:
+            labels.append(_FILTER_FIELD_LABELS.get(k_str, k_str))
+    return labels
+
+
+def _summarize_scene_filter(filter_spec: dict[str, Any] | None, *, empty_label: str) -> str:
+    spec = filter_spec if isinstance(filter_spec, dict) else {}
+    q = str(spec.get("q") or "").strip()
+    sf = spec.get("scene_filter") if isinstance(spec.get("scene_filter"), dict) else {}
+    cond_labels = _collect_filter_field_labels(sf)
+    has_filter = bool(cond_labels) or _is_effective_scene_filter(sf)
+    if not q and not has_filter:
+        return empty_label
+    parts: list[str] = []
+    if q:
+        q_short = q if len(q) <= 24 else (q[:22] + "…")
+        parts.append(f"关键词“{q_short}”")
+    if cond_labels:
+        n = len(cond_labels)
+        uniq = list(dict.fromkeys(cond_labels))
+        head = "/".join(uniq[:2])
+        if len(uniq) > 2:
+            parts.append(f"{head}等 {n} 项条件")
+        else:
+            parts.append(f"{head} · {n} 项条件" if n > 1 else f"{head}筛选")
+    elif has_filter:
+        parts.append("自定义筛选")
+    return " · ".join(parts)
+
+
+def summarize_job_filter(kind: str, raw_filter_json: str, total: int = 0) -> str:
+    if kind == "selection":
+        count = 0
+        try:
+            parsed = json.loads(raw_filter_json or "{}")
+            if isinstance(parsed, dict) and isinstance(parsed.get("scene_ids"), list):
+                count = len(parsed["scene_ids"])
+        except (TypeError, ValueError):
+            count = 0
+        count = count or max(0, int(total or 0))
+        return f"勾选 {count} 部" if count > 0 else "勾选影片"
+    if kind == "filter":
+        try:
+            parsed = json.loads(raw_filter_json or "{}")
+        except (TypeError, ValueError):
+            parsed = {}
+        return _summarize_scene_filter(parsed if isinstance(parsed, dict) else {}, empty_label="全库空筛选")
+    return ""
+
+
+def estimate_batch_scenes(
+    kind: str,
+    entity_id: str,
+    filter_spec: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
+    cookie: str = "",
+    api_key: str = "",
+) -> dict[str, Any]:
+    cfg = cfg or stash115_config.get_config()
+    confirm_threshold = int(cfg["workers"]["filter_confirm_threshold"])
+    max_batch_size = int(cfg["workers"]["max_filter_batch_size"])
+
+    if kind == "selection":
+        scene_ids = (filter_spec or {}).get("scene_ids") if isinstance(filter_spec, dict) else []
+        matched = len(scene_ids) if isinstance(scene_ids, list) else 0
+        marked = stash_client_mod.query_marked_scene_ids(
+            scene_ids or [], transfer_marked_labels(cfg), cfg=cfg, cookie=cookie
+        ) if scene_ids else set()
+        est = {
+            "is_empty_filter": False,
+            "matched_total": matched,
+            "unmarked_estimate": max(0, matched - len(marked)),
+            "count_source": "selection",
+        }
+    else:
+        est = stash_client_mod.estimate_scene_count(
+            kind=kind,
+            entity_id=entity_id,
+            filter_spec=filter_spec,
+            marked_labels=transfer_marked_labels(cfg),
+            cfg=cfg,
+            cookie=cookie,
+            api_key=api_key,
+        )
+
+    matched_total = int(est["matched_total"])
+    unmarked_estimate = int(est["unmarked_estimate"])
+    is_empty_filter = bool(est["is_empty_filter"])
+    kind_labels = {
+        "performer": "演员",
+        "studio": "厂商",
+        "tag": "标签",
+        "group": "系列",
+        "scene": "单部影片",
+    }
+    if kind == "filter":
+        filter_summary = _summarize_scene_filter(
+            filter_spec, empty_label="未设置搜索词或筛选条件（全库）"
+        )
+    elif kind == "selection":
+        filter_summary = f"勾选 {matched_total} 部"
+    else:
+        filter_summary = f"{kind_labels.get(kind, kind)} #{entity_id}"
+
+    return {
+        "kind": kind,
+        "entity_id": entity_id,
+        "is_empty_filter": is_empty_filter,
+        "filter_summary": filter_summary,
+        "matched_total": matched_total,
+        "unmarked_estimate": unmarked_estimate,
+        "count_source": str(est["count_source"]),
+        "confirm_threshold": confirm_threshold,
+        "max_batch_size": max_batch_size,
+        "requires_empty_confirm": bool(kind == "filter" and is_empty_filter),
+        "requires_large_confirm": bool(matched_total > confirm_threshold),
+        "exceeds_hard_limit": bool(matched_total > max_batch_size),
+    }
+
+
+def collect_scenes(kind, entity_id, filter_spec=None, *, max_scenes: int | None = None, should_abort=None):
     if kind == "scene":
         data = stash_query(
             """query($id: ID!) { findScene(id: $id) {
@@ -1652,6 +1849,8 @@ def collect_scenes(kind, entity_id, filter_spec=None):
         scene_ids = sorted({str(value) for value in scene_ids}, key=int)
         scenes = []
         for scene_id in scene_ids:
+            if should_abort and should_abort():
+                return scenes, len(scenes)
             found, _ = collect_scenes("scene", str(scene_id))
             scenes.extend(found)
         return scenes, len(scenes)
@@ -1668,6 +1867,8 @@ def collect_scenes(kind, entity_id, filter_spec=None):
     page = 1
     count = 0
     while True:
+        if should_abort and should_abort():
+            break
         data = stash_query(
             """query($page: Int!, $filter: SceneFilterType, $q: String) {
               findScenes(filter: {page: $page, per_page: 100, q: $q}, scene_filter: $filter) {
@@ -1680,8 +1881,15 @@ def collect_scenes(kind, entity_id, filter_spec=None):
         )
         found = data["findScenes"]
         count = int(found["count"])
+        if max_scenes is not None and count > max_scenes:
+            raise RuntimeError(f"匹配影片数 ({count}) 超过单批安全上限 ({max_scenes})，已中止收集")
         result.extend(found["scenes"])
+        if max_scenes is not None and len(result) >= max_scenes:
+            result = result[:max_scenes]
+            break
         if len(result) >= count or not found["scenes"]:
+            break
+        if should_abort and should_abort():
             break
         page += 1
     return result, count
@@ -1743,10 +1951,104 @@ def update_job(job_id, **fields):
         conn.execute("UPDATE jobs SET " + assignments + " WHERE id=?", (*fields.values(), job_id))
 
 
-def enqueue_job(job_id):
+def _selection_count_from_row(row) -> int:
+    total = int(row["total"] or 0) if "total" in row.keys() else 0
+    if total > 0:
+        return total
+    raw_filter = row["filter_json"] if "filter_json" in row.keys() else "{}"
+    try:
+        parsed = json.loads(raw_filter or "{}")
+        if isinstance(parsed, dict) and isinstance(parsed.get("scene_ids"), list):
+            return len(parsed["scene_ids"])
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
+def _job_queue_and_priority(row) -> tuple[queue.PriorityQueue[tuple[int, int, str]], int]:
+    mode = str(row["mode"] or "115")
+    kind = str(row["kind"] or "")
+    operation = str(row["operation"] or "preview")
+    if mode == "m3u8":
+        if operation == "apply":
+            return m3u8_queue, 0
+        if kind == "scene":
+            return m3u8_queue, 1
+        return m3u8_queue, 2
+    if kind == "scene":
+        return scene_work_queue, (0 if operation == "apply" else 1)
+    if operation == "apply":
+        return batch_work_queue, 0
+    if kind == "selection":
+        sel_size = _selection_count_from_row(row)
+        if 0 < sel_size <= 50:
+            return batch_work_queue, 1
+        return batch_work_queue, 2
+    if kind in {"performer", "studio", "tag", "group"}:
+        return batch_work_queue, 2
+    return batch_work_queue, 3
+
+
+def _job_magnet_priority(job: dict[str, Any]) -> int:
+    kind = str(job.get("kind") or "")
+    if kind == "scene":
+        return -20
+    if kind == "selection":
+        sel_size = int(job.get("total") or 0)
+        if sel_size <= 0:
+            try:
+                parsed = json.loads(job.get("filter_json") or "{}")
+                if isinstance(parsed, dict) and isinstance(parsed.get("scene_ids"), list):
+                    sel_size = len(parsed["scene_ids"])
+            except (TypeError, ValueError):
+                sel_size = 0
+        if 0 < sel_size <= 50:
+            return -5
+    return 10
+
+
+def _batch_queue_has_higher_priority(current_priority: int) -> bool:
+    with batch_work_queue.mutex:
+        if not batch_work_queue.queue:
+            return False
+        top_priority = batch_work_queue.queue[0][0]
+        return top_priority < current_priority
+
+
+def _scene_queue_has_pending_apply() -> bool:
+    with scene_work_queue.mutex:
+        return any(entry[0] == 0 for entry in scene_work_queue.queue)
+
+
+def _refresh_batch_apply_gate() -> None:
+    with apply_wait_lock:
+        if scene_apply_waiting > 0 or _scene_queue_has_pending_apply():
+            batch_apply_resume_event.clear()
+        else:
+            batch_apply_resume_event.set()
+
+
+def enqueue_job(job_id: str) -> bool:
     with db_lock, db_connect(readonly=True) as conn:
-        row = conn.execute("SELECT mode FROM jobs WHERE id=?", (job_id,)).fetchone()
-    (m3u8_queue if row and row["mode"] == "m3u8" else work_queue).put(job_id)
+        row = conn.execute(
+            "SELECT id,kind,mode,operation,phase,total,filter_json FROM jobs WHERE id=?",
+            (job_id,),
+        ).fetchone()
+    if not row or row["phase"] != "queued":
+        return False
+    target_queue, priority = _job_queue_and_priority(row)
+    with queue_state_lock:
+        if job_id in queued_job_ids:
+            return False
+        if job_id in in_flight_job_ids:
+            pending_requeue_job_ids.add(job_id)
+            return True
+        queued_job_ids.add(job_id)
+        seq = next(enqueue_seq)
+    target_queue.put((priority, seq, job_id))
+    if target_queue is scene_work_queue and priority == 0:
+        _refresh_batch_apply_gate()
+    return True
 
 
 def update_active_job(job_id, **fields):
@@ -1876,32 +2178,63 @@ def preview_m3u8_job(job_id):
     refresh_preview_progress(job_id)
     update_active_job(job_id, phase="collecting", error="")
     if not job["collected"]:
+        cfg = stash115_config.get_config()
+        max_cap = (
+            int(cfg["workers"]["max_filter_batch_size"])
+            if job["kind"] in {"filter", "performer", "studio", "tag", "group"}
+            else None
+        )
+        abort_fn = lambda: current_phase(job_id) in {"paused", "cancelled"}
         if job["kind"] in {"filter", "selection"}:
-            scenes, total = collect_scenes(job["kind"], job["entity_id"], json.loads(job["filter_json"] or "{}"))
+            scenes, total = collect_scenes(
+                job["kind"],
+                job["entity_id"],
+                json.loads(job["filter_json"] or "{}"),
+                max_scenes=max_cap,
+                should_abort=abort_fn,
+            )
         else:
-            scenes, total = collect_scenes(job["kind"], job["entity_id"])
+            scenes, total = collect_scenes(
+                job["kind"],
+                job["entity_id"],
+                max_scenes=max_cap,
+                should_abort=abort_fn,
+            )
+        if abort_fn():
+            return
+        for offset in range(0, len(scenes), ITEM_INSERT_CHUNK_SIZE):
+            if abort_fn():
+                return
+            chunk = scenes[offset:offset + ITEM_INSERT_CHUNK_SIZE]
+            now = time.time()
+            with db_lock, db_connect() as conn:
+                for scene in chunk:
+                    source_id, source_url = m3u8_source(scene)
+                    conn.execute(
+                        """INSERT OR IGNORE INTO items
+                        (job_id,scene_id,stash_id,vid,url,code,title,status,message,metadata_json,updated_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            job_id,
+                            scene["id"],
+                            "",
+                            "123av:" + source_id if source_id else "",
+                            source_url,
+                            scene.get("code") or "",
+                            scene.get("title") or "",
+                            "pending" if source_id else "skipped",
+                            "" if source_id else "没有可用的 123av 播放来源",
+                            json.dumps(scene, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+        if abort_fn():
+            return
         with db_lock, db_connect() as conn:
-            for scene in scenes:
-                source_id, source_url = m3u8_source(scene)
-                conn.execute(
-                    """INSERT OR IGNORE INTO items
-                    (job_id,scene_id,stash_id,vid,url,code,title,status,message,metadata_json,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        job_id,
-                        scene["id"],
-                        "",
-                        "123av:" + source_id if source_id else "",
-                        source_url,
-                        scene.get("code") or "",
-                        scene.get("title") or "",
-                        "pending" if source_id else "skipped",
-                        "" if source_id else "没有可用的 123av 播放来源",
-                        json.dumps(scene, ensure_ascii=False),
-                        time.time(),
-                    ),
-                )
-            conn.execute("UPDATE jobs SET collected=1,total=?,updated_at=? WHERE id=?", (total, time.time(), job_id))
+            conn.execute(
+                "UPDATE jobs SET collected=1,total=?,updated_at=? WHERE id=? AND phase NOT IN ('paused','cancelled')",
+                (total, time.time(), job_id),
+            )
         refresh_preview_progress(job_id)
     if current_phase(job_id) in {"paused", "cancelled"}:
         return
@@ -2058,58 +2391,93 @@ def preview_job(job_id):
     refresh_preview_progress(job_id)
     update_active_job(job_id, phase="collecting", error="")
     if not job["collected"]:
+        cfg = stash115_config.get_config()
+        max_cap = (
+            int(cfg["workers"]["max_filter_batch_size"])
+            if job["kind"] in {"filter", "performer", "studio", "tag", "group"}
+            else None
+        )
+        abort_fn = lambda: current_phase(job_id) in {"paused", "cancelled"}
         if job["kind"] in {"filter", "selection"}:
-            scenes, total = collect_scenes(job["kind"], job["entity_id"], json.loads(job["filter_json"] or "{}"))
+            scenes, total = collect_scenes(
+                job["kind"],
+                job["entity_id"],
+                json.loads(job["filter_json"] or "{}"),
+                max_scenes=max_cap,
+                should_abort=abort_fn,
+            )
         else:
-            scenes, total = collect_scenes(job["kind"], job["entity_id"])
+            scenes, total = collect_scenes(
+                job["kind"],
+                job["entity_id"],
+                max_scenes=max_cap,
+                should_abort=abort_fn,
+            )
+        if abort_fn():
+            return
         if job["kind"] in TRANSFER_SKIP_MARKED_KINDS:
             marked = transfer_marked_scene_ids(scene["id"] for scene in scenes)
             if marked:
                 scenes = [scene for scene in scenes if str(scene["id"]) not in marked]
                 total = len(scenes)
+        for offset in range(0, len(scenes), ITEM_INSERT_CHUNK_SIZE):
+            if abort_fn():
+                return
+            chunk = scenes[offset:offset + ITEM_INSERT_CHUNK_SIZE]
+            now = time.time()
+            with db_lock, db_connect() as conn:
+                for scene in chunk:
+                    old_javdb_url = javdb_url(scene.get("urls"))
+                    stash_id = western_resolver.scene_stashdb_id(scene)
+                    source_123av = av123_scene_id(scene)
+                    source_123av_url = av123_url(scene.get("urls"))
+                    url = (
+                        "stashbox://stashdb/" + stash_id
+                        if stash_id
+                        else source_123av_url
+                        if source_123av
+                        else old_javdb_url
+                    )
+                    vid = (
+                        "stashdb:" + stash_id
+                        if stash_id
+                        else "123av:" + source_123av
+                        if source_123av
+                        else (url.lower() if url else "")
+                    )
+                    conn.execute(
+                        """INSERT OR IGNORE INTO items
+                        (job_id,scene_id,stash_id,vid,url,code,title,status,message,metadata_json,updated_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            job_id,
+                            scene["id"],
+                            stash_id,
+                            vid,
+                            url,
+                            scene.get("code") or "",
+                            scene.get("title") or "",
+                            "pending" if url else "skipped",
+                            "" if url else "无 JavDB 链接或 StashDB ID",
+                            json.dumps(scene, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+        if abort_fn():
+            return
         with db_lock, db_connect() as conn:
-            for scene in scenes:
-                old_javdb_url = javdb_url(scene.get("urls"))
-                stash_id = western_resolver.scene_stashdb_id(scene)
-                source_123av = av123_scene_id(scene)
-                source_123av_url = av123_url(scene.get("urls"))
-                url = (
-                    "stashbox://stashdb/" + stash_id
-                    if stash_id
-                    else source_123av_url
-                    if source_123av
-                    else old_javdb_url
-                )
-                vid = (
-                    "stashdb:" + stash_id
-                    if stash_id
-                    else "123av:" + source_123av
-                    if source_123av
-                    else (url.lower() if url else "")
-                )
-                conn.execute(
-                    """INSERT OR IGNORE INTO items
-                    (job_id,scene_id,stash_id,vid,url,code,title,status,message,metadata_json,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        job_id,
-                        scene["id"],
-                        stash_id,
-                        vid,
-                        url,
-                        scene.get("code") or "",
-                        scene.get("title") or "",
-                        "pending" if url else "skipped",
-                        "" if url else "无 JavDB 链接或 StashDB ID",
-                        json.dumps(scene, ensure_ascii=False),
-                        time.time(),
-                    ),
-                )
-            conn.execute("UPDATE jobs SET collected=1,total=?,updated_at=? WHERE id=?", (total, time.time(), job_id))
+            conn.execute(
+                "UPDATE jobs SET collected=1,total=?,updated_at=? WHERE id=? AND phase NOT IN ('paused','cancelled')",
+                (total, time.time(), job_id),
+            )
         deduplicate_job_items(job_id)
         refresh_preview_progress(job_id)
     if current_phase(job_id) in {"paused", "cancelled"}:
         return
+    job = job_snapshot(job_id) or job
+    _, my_queue_priority = _job_queue_and_priority(job)
+    magnet_priority = _job_magnet_priority(job)
+    processed_in_slice = 0
     update_active_job(job_id, phase="preview")
     while True:
         if current_phase(job_id) in {"paused", "cancelled"}:
@@ -2151,7 +2519,7 @@ def preview_job(job_id):
                         "title": item["title"],
                         "category": japanese_category(metadata),
                     })
-                    record = lookup_japanese_magnets(source_record)
+                    record = lookup_japanese_magnets(source_record, priority=magnet_priority)
                     record.update({
                         "provider": "123av",
                         "id": source_123av,
@@ -2188,6 +2556,20 @@ def preview_job(job_id):
         except Exception as exc:
             update_item(item["id"], status="failed", message=(type(exc).__name__ + ": " + str(exc))[:1000])
         refresh_preview_progress(job_id)
+        processed_in_slice += 1
+        if job["kind"] != "scene" and processed_in_slice >= max(1, int(PREVIEW_YIELD_SLICE)):
+            processed_in_slice = 0
+            if _batch_queue_has_higher_priority(my_queue_priority):
+                with db_lock, db_connect(readonly=True) as conn:
+                    more_pending = conn.execute(
+                        "SELECT 1 FROM items WHERE job_id=? AND status='pending' LIMIT 1",
+                        (job_id,),
+                    ).fetchone()
+                if more_pending is not None:
+                    update_active_job(job_id, phase="queued")
+                    if current_phase(job_id) == "queued":
+                        enqueue_job(job_id)
+                    return
     finish_job(job_id, phase="ready", operation="preview")
 
 
@@ -2290,84 +2672,164 @@ def apply_job(job_id):
     update_active_job(job_id, phase="running", processed=already_processed, error="")
     ids = [row["id"] for row in ready_rows if str(row["scene_id"]) not in marked]
     ext_dbs = cfg["paths"]["external_dbs"]
+    is_scene_job = job["kind"] == "scene"
 
-    for item_id in ids:
-        if current_phase(job_id) in {"paused", "cancelled"}:
-            return
-        with db_lock, db_connect() as conn:
-            item = conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
-        if not item or item["status"] != "ready":
-            continue
-        update_item(item_id, status="transferring", message="正在单次提交 115；不等待、不重试")
-        outcome = None
-        try:
-            if str(item["url"]).startswith("stashbox://stashdb/"):
-                outcome = transfer_stashbox_item(item, to_folder, ext_dbs["stashbox_db"])
-            elif str(item["vid"]).startswith("123av:"):
-                outcome = transfer_123av_item(item, to_folder, ext_dbs["japanese_db"])
-            else:
-                outcome = transfer_javdb_item(item, to_folder, ext_dbs["javdb_western_db"])
-            success = outcome.get("outcome") == "success"
-            reason = stash115_config.redact_sensitive_text(outcome.get("reason") or "")
-            safe_log = stash115_config.redact_sensitive_text(json.dumps(outcome, ensure_ascii=False))[-12000:]
-            update_item(
-                item_id,
-                status="success" if success else "failed",
-                message="已提交 115（单次提交，未等待核验）"
-                if success
-                else "转存结果=" + str(outcome.get("outcome")) + " " + reason,
-                log=safe_log,
-            )
-            if success:
-                try:
-                    enqueue_postprocess(item, outcome)
-                except Exception:
-                    app.logger.exception("postprocess enqueue failed after successful transfer: %s", item["scene_id"])
+    global scene_apply_waiting
+    if is_scene_job and ids:
+        with apply_wait_lock:
+            scene_apply_waiting += 1
+            batch_apply_resume_event.clear()
+
+    try:
+        for item_id in ids:
+            if current_phase(job_id) in {"paused", "cancelled"}:
+                return
+            if not is_scene_job:
+                while not batch_apply_resume_event.wait(timeout=0.5):
+                    if current_phase(job_id) in {"paused", "cancelled"}:
+                        return
+                if current_phase(job_id) in {"paused", "cancelled"}:
+                    return
+            with apply_lock:
+                if current_phase(job_id) in {"paused", "cancelled"}:
+                    return
+                with db_lock, db_connect() as conn:
+                    item = conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+                    if not item or item["status"] != "ready":
+                        continue
+                    dup_job = conn.execute(
+                        "SELECT items.job_id FROM items JOIN jobs ON jobs.id=items.job_id "
+                        "WHERE items.scene_id=? AND items.status='success' AND items.job_id<>? AND jobs.mode='115' "
+                        "LIMIT 1",
+                        (str(item["scene_id"]), job_id),
+                    ).fetchone()
+                if dup_job is not None:
                     update_item(
                         item_id,
-                        message="已提交 115（单次提交，未等待核验）；自动后处理排队失败，请查看服务日志",
+                        status="skipped",
+                        message="其他队列已完成转存，自动跳过防重",
                     )
-                queue_library_mark(item["scene_id"])
-        except Exception as exc:
-            err_text = stash115_config.redact_sensitive_text(f"{type(exc).__name__}: {exc}")[:1000]
-            update_item(item_id, status="failed", message=err_text)
-        with db_lock, db_connect() as conn:
-            conn.execute("UPDATE jobs SET processed=processed+1,updated_at=? WHERE id=?", (time.time(), job_id))
+                    with db_lock, db_connect() as conn:
+                        conn.execute(
+                            "UPDATE jobs SET processed=processed+1,updated_at=? WHERE id=?",
+                            (time.time(), job_id),
+                        )
+                    continue
+                update_item(item_id, status="transferring", message="正在单次提交 115；不等待、不重试")
+                outcome = None
+                try:
+                    if str(item["url"]).startswith("stashbox://stashdb/"):
+                        outcome = transfer_stashbox_item(item, to_folder, ext_dbs["stashbox_db"])
+                    elif str(item["vid"]).startswith("123av:"):
+                        outcome = transfer_123av_item(item, to_folder, ext_dbs["japanese_db"])
+                    else:
+                        outcome = transfer_javdb_item(item, to_folder, ext_dbs["javdb_western_db"])
+                    success = outcome.get("outcome") == "success"
+                    reason = stash115_config.redact_sensitive_text(outcome.get("reason") or "")
+                    safe_log = stash115_config.redact_sensitive_text(json.dumps(outcome, ensure_ascii=False))[-12000:]
+                    update_item(
+                        item_id,
+                        status="success" if success else "failed",
+                        message="已提交 115（单次提交，未等待核验）"
+                        if success
+                        else "转存结果=" + str(outcome.get("outcome")) + " " + reason,
+                        log=safe_log,
+                    )
+                    if success:
+                        try:
+                            enqueue_postprocess(item, outcome)
+                        except Exception:
+                            app.logger.exception("postprocess enqueue failed after successful transfer: %s", item["scene_id"])
+                            update_item(
+                                item_id,
+                                message="已提交 115（单次提交，未等待核验）；自动后处理排队失败，请查看服务日志",
+                            )
+                        queue_library_mark(item["scene_id"])
+                except Exception as exc:
+                    err_text = stash115_config.redact_sensitive_text(f"{type(exc).__name__}: {exc}")[:1000]
+                    update_item(item_id, status="failed", message=err_text)
+                with db_lock, db_connect() as conn:
+                    conn.execute("UPDATE jobs SET processed=processed+1,updated_at=? WHERE id=?", (time.time(), job_id))
+    finally:
+        if is_scene_job and ids:
+            with apply_wait_lock:
+                scene_apply_waiting = max(0, scene_apply_waiting - 1)
+            _refresh_batch_apply_gate()
     finish_job(job_id, phase="completed", operation="apply")
 
 
-def worker():
+def _consume_priority_queue(
+    work_q: queue.PriorityQueue[tuple[int, int, str]],
+    *,
+    expected_mode: str,
+    scene_only: bool | None = None,
+) -> None:
+    global scene_apply_waiting
     while True:
-        job_id = work_queue.get()
+        _prio, _seq, job_id = work_q.get()
+        acquired = False
+        should_requeue = False
+        held_scene_apply = bool(scene_only is True and _prio == 0)
+        if held_scene_apply:
+            with apply_wait_lock:
+                scene_apply_waiting += 1
+                batch_apply_resume_event.clear()
         try:
+            with queue_state_lock:
+                queued_job_ids.discard(job_id)
+                if job_id in in_flight_job_ids:
+                    pending_requeue_job_ids.add(job_id)
+                    continue
+                in_flight_job_ids.add(job_id)
+                acquired = True
             job = job_snapshot(job_id)
             if not job or job["phase"] != "queued":
                 continue
-            if job["operation"] == "apply":
-                apply_job(job_id)
+            job_mode = str(job.get("mode") or "115")
+            if job_mode != expected_mode:
+                continue
+            if scene_only is True and job["kind"] != "scene":
+                continue
+            if scene_only is False and job["kind"] == "scene":
+                continue
+            if expected_mode == "m3u8":
+                if job["operation"] == "apply":
+                    apply_m3u8_job(job_id)
+                else:
+                    preview_m3u8_job(job_id)
             else:
-                preview_job(job_id)
+                if job["operation"] == "apply":
+                    apply_job(job_id)
+                else:
+                    preview_job(job_id)
         except Exception as exc:
             update_active_job(job_id, phase="failed", error=(type(exc).__name__ + ": " + str(exc))[:1000])
         finally:
-            work_queue.task_done()
+            if acquired:
+                with queue_state_lock:
+                    in_flight_job_ids.discard(job_id)
+                    if job_id in pending_requeue_job_ids:
+                        pending_requeue_job_ids.discard(job_id)
+                        should_requeue = True
+            if held_scene_apply:
+                with apply_wait_lock:
+                    scene_apply_waiting = max(0, scene_apply_waiting - 1)
+                _refresh_batch_apply_gate()
+            work_q.task_done()
+            if should_requeue and current_phase(job_id) == "queued":
+                enqueue_job(job_id)
+
+
+def scene_worker():
+    _consume_priority_queue(scene_work_queue, expected_mode="115", scene_only=True)
+
+
+def worker():
+    _consume_priority_queue(batch_work_queue, expected_mode="115", scene_only=False)
 
 
 def m3u8_worker():
-    while True:
-        job_id = m3u8_queue.get()
-        try:
-            job = job_snapshot(job_id)
-            if not job or job["phase"] != "queued" or job.get("mode") != "m3u8":
-                continue
-            if job["operation"] == "apply":
-                apply_m3u8_job(job_id)
-            else:
-                preview_m3u8_job(job_id)
-        except Exception as exc:
-            update_active_job(job_id, phase="failed", error=(type(exc).__name__ + ": " + str(exc))[:1000])
-        finally:
-            m3u8_queue.task_done()
+    _consume_priority_queue(m3u8_queue, expected_mode="m3u8", scene_only=None)
 
 
 def tasks_snapshot():
@@ -2376,8 +2838,26 @@ def tasks_snapshot():
         jobs = [
             dict(row)
             for row in conn.execute(
-                "SELECT id,kind,entity_id,mode,operation,phase,total,processed,error,"
-                "created_at,updated_at FROM jobs ORDER BY updated_at DESC LIMIT 50"
+                """SELECT id,kind,entity_id,mode,operation,filter_json,phase,total,processed,error,
+                          created_at,updated_at
+                   FROM jobs
+                   ORDER BY
+                     CASE
+                       WHEN phase IN ('running','applying','downloading') THEN 0
+                       WHEN phase IN ('collecting','preview') THEN 1
+                       WHEN phase = 'queued' THEN 2
+                       WHEN phase = 'ready' THEN 3
+                       WHEN phase = 'paused' THEN 4
+                       ELSE 5
+                     END ASC,
+                     CASE WHEN phase = 'queued' AND operation = 'apply' THEN 0
+                          WHEN phase = 'queued' AND kind = 'scene' THEN 1
+                          ELSE 2 END ASC,
+                     CASE WHEN phase IN ('running','applying','downloading','collecting','preview','queued')
+                          THEN created_at END ASC,
+                     created_at DESC,
+                     id DESC
+                   LIMIT 50"""
             )
         ]
         counts: dict[str, dict[str, int]] = {}
@@ -2392,14 +2872,29 @@ def tasks_snapshot():
             for row in rows:
                 counts.setdefault(row["job_id"], {})[row["status"]] = row["count"]
         for job in jobs:
+            raw_filter_json = str(job.pop("filter_json", "{}") or "{}")
             job["counts"] = counts.get(job["id"], {})
+            job["filter_summary"] = summarize_job_filter(
+                str(job.get("kind") or ""), raw_filter_json, total=int(job.get("total") or 0)
+            )
+            job["fast_lane"] = bool(job.get("kind") == "scene")
 
         postprocess = [
             dict(row)
             for row in conn.execute(
-                "SELECT id,item_id,scene_id,processing_kind,code,title,selected_name,status,phase,"
-                "error,created_at,updated_at,started_at,finished_at,eligible_at "
-                "FROM postprocess_jobs ORDER BY updated_at DESC LIMIT 50"
+                """SELECT id,item_id,scene_id,processing_kind,code,title,selected_name,status,phase,
+                          error,created_at,updated_at,started_at,finished_at,eligible_at
+                   FROM postprocess_jobs
+                   ORDER BY
+                     CASE status
+                       WHEN 'processing' THEN 0
+                       WHEN 'waiting' THEN 1
+                       WHEN 'failed' THEN 2
+                       ELSE 3
+                     END ASC,
+                     created_at DESC,
+                     id DESC
+                   LIMIT 50"""
             )
         ]
         request_counts = {
@@ -2780,52 +3275,174 @@ def jhs_scene_status(scene_id):
         return jsonify({"ok": False, "error": (type(exc).__name__ + ": " + str(exc))[:500]}), 502
 
 
+def _parse_batch_request(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, tuple[Any, int] | None]:
+    kind = str(payload.get("kind") or "").strip()
+    entity_id = str(payload.get("id") or "").strip()
+    mode = str(payload.get("mode") or "115").strip()
+    if mode not in {"115", "m3u8"}:
+        return None, (jsonify({"ok": False, "error": "invalid output mode"}), 400)
+    filter_json = "{}"
+    normalized_filter: dict[str, Any] | None = None
+    if kind == "selection":
+        filter_spec = payload.get("filter")
+        raw_ids = filter_spec.get("scene_ids") if isinstance(filter_spec, dict) else None
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= 1000:
+            return None, (jsonify({"ok": False, "error": "selected scene ids must contain 1-1000 items"}), 400)
+        if any(not re.fullmatch(r"[1-9]\d{0,19}", str(value)) for value in raw_ids):
+            return None, (jsonify({"ok": False, "error": "invalid selected scene id"}), 400)
+        scene_ids = sorted({str(value) for value in raw_ids}, key=int)
+        normalized_filter = {"scene_ids": scene_ids}
+        filter_json = json.dumps(normalized_filter, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        entity_id = hashlib.sha256(filter_json.encode("utf-8")).hexdigest()[:32]
+    elif kind == "filter":
+        filter_spec = payload.get("filter")
+        if not isinstance(filter_spec, dict) or not isinstance(filter_spec.get("scene_filter"), dict):
+            return None, (jsonify({"ok": False, "error": "invalid scene filter"}), 400)
+        if not isinstance(filter_spec.get("q", ""), str) or len(filter_spec.get("q", "")) > 500:
+            return None, (jsonify({"ok": False, "error": "invalid search query"}), 400)
+        normalized_filter = {
+            "scene_filter": filter_spec["scene_filter"],
+            "q": filter_spec.get("q", ""),
+        }
+        filter_json = json.dumps(normalized_filter, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if len(filter_json.encode("utf-8")) > 65536:
+            return None, (jsonify({"ok": False, "error": "scene filter is too large"}), 400)
+        entity_id = hashlib.sha256(filter_json.encode("utf-8")).hexdigest()[:32]
+    elif kind not in ("scene", "performer", "studio", "tag", "group") or not re.fullmatch(r"\d+", entity_id):
+        return None, (jsonify({"ok": False, "error": "invalid category or id"}), 400)
+
+    return {
+        "kind": kind,
+        "entity_id": entity_id,
+        "mode": mode,
+        "filter_json": filter_json,
+        "filter_spec": normalized_filter,
+    }, None
+
+
+def _find_active_job_id(kind: str, entity_id: str, mode: str) -> str:
+    with db_lock, db_connect(readonly=True) as conn:
+        active = conn.execute(
+            "SELECT id FROM jobs WHERE kind=? AND entity_id=? AND mode=? "
+            "AND phase IN ('queued','collecting','preview','ready','running','applying','downloading','paused') "
+            "ORDER BY created_at DESC LIMIT 1",
+            (kind, entity_id, mode),
+        ).fetchone()
+    return str(active[0]) if active else ""
+
+
+@app.post("/api/batches/estimate")
+def estimate_batch():
+    cfg = stash115_config.get_config()
+    payload = request.get_json(silent=True) or {}
+    parsed, err_resp = _parse_batch_request(payload)
+    if err_resp is not None:
+        return err_resp
+    assert parsed is not None
+    try:
+        est = estimate_batch_scenes(
+            kind=parsed["kind"],
+            entity_id=parsed["entity_id"],
+            filter_spec=parsed["filter_spec"],
+            cfg=cfg,
+            cookie=request.headers.get("Cookie", ""),
+            api_key=request.headers.get("ApiKey", "").strip(),
+        )
+    except Exception as exc:
+        return jsonify({"ok": False, "error": (type(exc).__name__ + ": " + str(exc))[:500]}), 502
+    existing_job_id = ""
+    try:
+        if os.path.isfile(current_db_path()):
+            existing_job_id = _find_active_job_id(parsed["kind"], parsed["entity_id"], parsed["mode"])
+    except sqlite3.Error:
+        existing_job_id = ""
+    return jsonify({
+        "ok": True,
+        **est,
+        "existing_job_id": existing_job_id,
+    })
+
+
 @app.post("/api/batches")
 def create_batch():
     if is_db_readonly_mode():
         return jsonify({"ok": False, "error": "数据库处于只读模式，无法创建任务"}), 409
     cfg = stash115_config.get_config()
     payload = request.get_json(silent=True) or {}
-    kind = str(payload.get("kind") or "")
-    entity_id = str(payload.get("id") or "")
-    mode = str(payload.get("mode") or "115")
-    if mode not in {"115", "m3u8"}:
-        return jsonify({"ok": False, "error": "invalid output mode"}), 400
+    parsed, err_resp = _parse_batch_request(payload)
+    if err_resp is not None:
+        return err_resp
+    assert parsed is not None
+    kind = parsed["kind"]
+    entity_id = parsed["entity_id"]
+    mode = parsed["mode"]
+    filter_json = parsed["filter_json"]
     if mode == "m3u8" and not cfg["network"]["enable_m3u8"]:
         return jsonify({"ok": False, "error": "M3U8 抓取已在系统设置中禁用"}), 409
-    filter_json = "{}"
-    if kind == "selection":
-        filter_spec = payload.get("filter")
-        raw_ids = filter_spec.get("scene_ids") if isinstance(filter_spec, dict) else None
-        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= 1000:
-            return jsonify({"ok": False, "error": "selected scene ids must contain 1-1000 items"}), 400
-        if any(not re.fullmatch(r"[1-9]\d{0,19}", str(value)) for value in raw_ids):
-            return jsonify({"ok": False, "error": "invalid selected scene id"}), 400
-        scene_ids = sorted({str(value) for value in raw_ids}, key=int)
-        filter_json = json.dumps({"scene_ids": scene_ids}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        entity_id = hashlib.sha256(filter_json.encode("utf-8")).hexdigest()[:32]
-    elif kind == "filter":
-        filter_spec = payload.get("filter")
-        if not isinstance(filter_spec, dict) or not isinstance(filter_spec.get("scene_filter"), dict):
-            return jsonify({"ok": False, "error": "invalid scene filter"}), 400
-        if not isinstance(filter_spec.get("q", ""), str) or len(filter_spec.get("q", "")) > 500:
-            return jsonify({"ok": False, "error": "invalid search query"}), 400
-        filter_json = json.dumps(
-            {"scene_filter": filter_spec["scene_filter"], "q": filter_spec.get("q", "")},
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        if len(filter_json.encode("utf-8")) > 65536:
-            return jsonify({"ok": False, "error": "scene filter is too large"}), 400
-        entity_id = hashlib.sha256(filter_json.encode("utf-8")).hexdigest()[:32]
-    elif kind not in ("scene", "performer", "studio", "tag", "group") or not re.fullmatch(r"\d+", entity_id):
-        return jsonify({"ok": False, "error": "invalid category or id"}), 400
+
+    existing_id = _find_active_job_id(kind, entity_id, mode)
+    if existing_id:
+        return jsonify({"ok": True, "job_id": existing_id, "existing": True, "job": job_snapshot(existing_id)})
+
+    if kind in {"filter", "performer", "studio", "tag", "group"}:
+        try:
+            est = estimate_batch_scenes(
+                kind=kind,
+                entity_id=entity_id,
+                filter_spec=parsed["filter_spec"],
+                cfg=cfg,
+                cookie=request.headers.get("Cookie", ""),
+                api_key=request.headers.get("ApiKey", "").strip(),
+            )
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"预估匹配数量失败：{type(exc).__name__}: {exc}"[:500]}), 502
+
+        matched_total = int(est["matched_total"])
+        confirm_threshold = int(est["confirm_threshold"])
+        max_batch_size = int(est["max_batch_size"])
+        if matched_total == 0:
+            return jsonify({
+                "ok": False,
+                "code": "EMPTY_RESULT",
+                "error": "当前条件下匹配影片数为 0 部，无需创建任务",
+                **est,
+            }), 409
+        if kind == "filter" and est["is_empty_filter"] and payload.get("allow_empty_filter") is not True:
+            return jsonify({
+                "ok": False,
+                "code": "EMPTY_FILTER_BLOCKED",
+                "error": (
+                    f"已拦截空筛选全库批量任务（当前未设置搜索词或筛选条件，全库共 {matched_total} 部，"
+                    f"单批安全上限 {max_batch_size} 部）。请先添加搜索词或标签筛选条件后再操作。"
+                ),
+                **est,
+            }), 409
+        if matched_total > max_batch_size:
+            return jsonify({
+                "ok": False,
+                "code": "BATCH_LIMIT_EXCEEDED",
+                "error": (
+                    f"预计匹配 {matched_total} 部影片，超过单批安全上限 {max_batch_size} 部，已拒绝入库。"
+                    "请缩小筛选范围，或在「系统设置 -> 全局演练与防误操作安全锁」中调整单批上限。"
+                ),
+                **est,
+            }), 409
+        if matched_total > confirm_threshold and payload.get("confirm_large") is not True:
+            return jsonify({
+                "ok": False,
+                "code": "LARGE_BATCH_CONFIRM_REQUIRED",
+                "error": (
+                    f"预计匹配 {matched_total} 部影片（超过二次确认阈值 {confirm_threshold} 部），"
+                    "请在确认弹窗中勾选二次确认后再创建任务。"
+                ),
+                **est,
+            }), 409
+
     now = time.time()
     with db_lock, db_connect() as conn:
         active = conn.execute(
             "SELECT id FROM jobs WHERE kind=? AND entity_id=? AND mode=? "
-            "AND phase IN ('queued','collecting','preview','ready','running','paused') "
+            "AND phase IN ('queued','collecting','preview','ready','running','applying','downloading','paused') "
             "ORDER BY created_at DESC LIMIT 1",
             (kind, entity_id, mode),
         ).fetchone()
@@ -2958,6 +3575,125 @@ def cancel_batch(job_id):
     return control_batch(job_id, "cancel")
 
 
+@app.post("/api/batches/<job_id>/delete")
+def delete_batch(job_id):
+    if not re.fullmatch(r"[a-f0-9]{32}", str(job_id)):
+        return jsonify({"ok": False, "error": "invalid job"}), 400
+    if is_db_readonly_mode():
+        return jsonify({"ok": False, "error": "数据库只读模式下无法删除任务"}), 409
+    with queue_state_lock:
+        if job_id in in_flight_job_ids:
+            return jsonify({
+                "ok": False,
+                "code": "JOB_IN_FLIGHT",
+                "error": "该任务仍在后台线程收尾中，请稍后再移除",
+            }), 409
+    with db_lock, db_connect() as conn:
+        row = conn.execute("SELECT id,phase FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "not found"}), 404
+        if row["phase"] not in {"cancelled", "failed", "completed"}:
+            return jsonify({
+                "ok": False,
+                "code": "JOB_ACTIVE",
+                "error": "仅允许删除已取消、失败或已完成的结束任务，请先取消当前任务",
+            }), 409
+        active_items = conn.execute(
+            "SELECT count(*) FROM items WHERE job_id=? AND status IN ('previewing','transferring')",
+            (job_id,),
+        ).fetchone()[0]
+        if active_items > 0:
+            return jsonify({
+                "ok": False,
+                "code": "ITEM_ACTIVE",
+                "error": "任务尚有正在解析或转存中的条目，暂不可删除",
+            }), 409
+        active_pp = conn.execute(
+            "SELECT count(*) FROM postprocess_jobs JOIN items ON items.id=postprocess_jobs.item_id "
+            "WHERE items.job_id=? AND postprocess_jobs.status IN ('waiting','processing')",
+            (job_id,),
+        ).fetchone()[0]
+        if active_pp > 0:
+            return jsonify({
+                "ok": False,
+                "code": "ACTIVE_POSTPROCESS",
+                "error": f"该任务尚有 {active_pp} 项待执行或执行中的自动后处理任务，暂不可删除以免级联中断后处理",
+            }), 409
+        conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+    with queue_state_lock:
+        queued_job_ids.discard(job_id)
+        pending_requeue_job_ids.discard(job_id)
+    return jsonify({"ok": True, "deleted": True, "job_id": job_id})
+
+
+@app.post("/api/batches/cleanup")
+def cleanup_batches():
+    if is_db_readonly_mode():
+        return jsonify({"ok": False, "error": "数据库只读模式下无法清理任务"}), 409
+    payload = request.get_json(silent=True) or {}
+    raw_phases = payload.get("phases")
+    allowed_phases = {"cancelled", "failed", "completed"}
+    if raw_phases is None:
+        phases = ["cancelled", "failed"]
+    elif not isinstance(raw_phases, list) or any(str(p) not in allowed_phases for p in raw_phases):
+        return jsonify({"ok": False, "error": "phases must be a subset of ['cancelled','failed','completed']"}), 400
+    else:
+        phases = list(dict.fromkeys(str(p) for p in raw_phases))
+    if not phases:
+        return jsonify({"ok": True, "deleted_count": 0, "deleted_job_ids": [], "skipped_active_postprocess": 0})
+
+    with queue_state_lock:
+        busy_ids = set(in_flight_job_ids)
+
+    deleted_ids: list[str] = []
+    skipped_active_postprocess = 0
+    with db_lock, db_connect() as conn:
+        marks = ",".join("?" for _ in phases)
+        candidates = [
+            str(r["id"])
+            for r in conn.execute(
+                f"SELECT id FROM jobs WHERE phase IN ({marks}) ORDER BY created_at ASC",
+                phases,
+            ).fetchall()
+        ]
+        for jid in candidates:
+            if jid in busy_ids:
+                continue
+            active_items = conn.execute(
+                "SELECT count(*) FROM items WHERE job_id=? AND status IN ('previewing','transferring')",
+                (jid,),
+            ).fetchone()[0]
+            if active_items > 0:
+                continue
+            active_pp = conn.execute(
+                "SELECT count(*) FROM postprocess_jobs JOIN items ON items.id=postprocess_jobs.item_id "
+                "WHERE items.job_id=? AND postprocess_jobs.status IN ('waiting','processing')",
+                (jid,),
+            ).fetchone()[0]
+            if active_pp > 0:
+                skipped_active_postprocess += 1
+                continue
+            deleted_ids.append(jid)
+
+        for offset in range(0, len(deleted_ids), 200):
+            chunk = deleted_ids[offset:offset + 200]
+            c_marks = ",".join("?" for _ in chunk)
+            conn.execute(f"DELETE FROM jobs WHERE id IN ({c_marks})", chunk)
+
+    if deleted_ids:
+        with queue_state_lock:
+            for jid in deleted_ids:
+                queued_job_ids.discard(jid)
+                pending_requeue_job_ids.discard(jid)
+
+    return jsonify({
+        "ok": True,
+        "deleted_count": len(deleted_ids),
+        "deleted_job_ids": deleted_ids,
+        "skipped_active_postprocess": skipped_active_postprocess,
+    })
+
+
 @app.post("/api/batches/<job_id>/retry")
 def retry_batch(job_id):
     cfg = stash115_config.get_config()
@@ -3008,8 +3744,9 @@ def retry_batch(job_id):
                 (job_id, time.time(), job_id),
             )
     if magnet_index_store is not None:
+        retry_prio = -20 if job["kind"] == "scene" else 0
         for code in retry_codes:
-            magnet_index_store.retry(code)
+            magnet_index_store.retry(code, priority=retry_prio)
     if retry_codes:
         magnet_wakeup.set()
     enqueue_job(job_id)
@@ -3053,6 +3790,7 @@ def bootstrap_runtime():
             app.logger.info("magnet index migration: %s", magnet_index_store.migrate_items())
     recover_jobs()
     threading.Thread(target=worker, daemon=True, name="stash-115-worker").start()
+    threading.Thread(target=scene_worker, daemon=True, name="stash-115-scene-worker").start()
     threading.Thread(target=m3u8_worker, daemon=True, name="stash-m3u8-worker").start()
     threading.Thread(target=postprocess_worker, daemon=True, name="stash-115-postprocess-worker").start()
     threading.Thread(target=magnet_worker, daemon=True, name="stash-magnet-index-worker").start()

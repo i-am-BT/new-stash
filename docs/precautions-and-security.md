@@ -1,6 +1,6 @@
 # 注意事项、115 防风控死线与安全加固全书
 
-📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ **🚨 防风控与安全全书（本文）** ｜ [⚙️ 56 项配置与环境变量字典](./configuration-reference.md) ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
+📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ **🚨 防风控与安全全书（本文）** ｜ [⚙️ 58 项配置与环境变量字典](./configuration-reference.md) ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
 
 ---
 
@@ -370,14 +370,14 @@
 
 ### D.3 三层配置覆盖法则（`settings.json > .env > 默认值`）——为何改 `.env` 重启不生效？
 
-- **结论红线**：**一旦你在网页「任务中心 -> 系统设置」点击过一次「保存配置并热重载」，全部 56 项业务配置的最高决策权即归属 `data/stash-115/settings.json`（Tier 1）**！此后去宿主机修改 `.env`（Tier 2）里的同名业务变量并重启容器，**不会覆盖**你在网页上保存过的值！
+- **结论红线**：**一旦你在网页「任务中心 -> 系统设置」点击过一次「保存配置并热重载」，全部 58 项业务配置的最高决策权即归属 `data/stash-115/settings.json`（Tier 1）**！此后去宿主机修改 `.env`（Tier 2）里的同名业务变量并重启容器，**不会覆盖**你在网页上保存过的值！
 - **底层代码/协议原因**：查看 `stash115_config.py` 的 `ConfigCenter.get_config()` 合并公式：
   ```python
   merged = _normalize_config(_deep_merge(env_defaults(), persisted_settings_json))
   ```
   这是为了保证用户在可视化 UI 面板中热修改的代理、CD2 地址、开关在未来容器升级重建后依然持久保留，不被 `.env` 里的初始空值或旧模板倒退覆盖。
 - **✅ 正确做法 vs ❌ 错误示范**：
-  - ✅ **修改 56 项日常业务配置**（代理地址、CD2 地址/Token、云盘根路径、M3U8 超时、JHS 开关、Worker 开关等）：**直接在网页「系统设置」里修改并点击「保存配置并热重载」**，1 秒内热生效，根本无需碰 `.env` 也无需重启容器！
+  - ✅ **修改 58 项日常业务配置**（代理地址、CD2 地址/Token、云盘根路径、M3U8 超时、JHS 开关、Worker 开关、批量防误触阈值等）：**直接在网页「系统设置」里修改并点击「保存配置并热重载」**，1 秒内热生效，根本无需碰 `.env` 也无需重启容器！
   - ✅ **必须修改宿主机 `.env` 并执行 `docker compose up -d` 的底层容器参数**：宿主机监听 IP/端口（`STASH_BIND_IP` / `STASH_HTTP_PORT`）、宿主机目录挂载路径（`STASH_LIBRARY_DIR` / `M3U8_OUTPUT_DIR` / `CD2_FUSE_HOST_DIR` / `EXT_*_DB_DIR`）、`COMPOSE_PROFILES`、主加密密钥 `STASH_115_MASTER_KEY`、只读硬锁 `STASH_115_SHADOW_MODE`、命令解锁开关 `STASH_115_ALLOW_UI_CMD_EDIT` 以及默认锁定的 3 条 `STASH_115_*_CMD`。
   - ❌ **错误示范**：已经在网页保存过旧代理端口 `7890`，后来换了 `7893` 只去改 `.env` 里的 `OUTBOUND_PROXY` 重启容器，纳闷为什么网页里还是 `7890`（若想彻底重置回纯 `.env` 接管，需停机删除或移走 `./data/stash-115/settings.json`）。
 
@@ -431,6 +431,6 @@
 
 ## 继续阅读
 
-- 需要查阅 **6 组 56 项可视化系统设置与全部底层环境变量** 的默认值与填法示例？请前往 👉 [《6 组 56 项可视化系统设置与环境变量逐项字典》](./configuration-reference.md)
+- 需要查阅 **6 组 58 项可视化系统设置与全部底层环境变量** 的默认值与填法示例？请前往 👉 [《6 组 58 项可视化系统设置与环境变量逐项字典》](./configuration-reference.md)
 - 需要了解 **MissAV 动态扩展安装细节、4 种批量转存、5 个内置 CLI 工具与 Webhook JSON 协议**？请前往 👉 [《全功能操作详解、后处理协议与内置 CLI 工具手册》](./user-guide-and-cli.md)
 - 需要查看 **内置 `clouddrive2` 容器拓扑、Nginx / Caddy / 群晖 / Lucky / Cloudflare Tunnel 反代配置与 15+ 症状排障表**？请前往 👉 [《多场景部署拓扑、HTTPS 反代模板、备份迁移与故障排查 FAQ》](./deployment-and-troubleshooting.md)

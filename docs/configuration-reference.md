@@ -1,10 +1,10 @@
-# 6 组 56 项可视化系统设置与环境变量逐项字典
+# 6 组 58 项可视化系统设置与环境变量逐项字典
 
-📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ **⚙️ 56 项配置与环境变量字典（本文）** ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
+📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ **⚙️ 58 项配置与环境变量字典（本文）** ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
 
 ---
 
-本文档与源码 `stash-115/stash115_config.py`、`stash-115/stash_115_service.py`、`docker-compose.yml` 及前端 `config/custom.js` 的 `SETTINGS_HELP_DOCS` **1:1 严格对齐**，完整收录三层配置中心原理、**6 大分组全部 56 项网页可视化系统设置**以及所有**宿主机编排与底层高级环境变量**。
+本文档与源码 `stash-115/stash115_config.py`、`stash-115/stash_115_service.py`、`docker-compose.yml` 及前端 `config/custom.js` 的 `SETTINGS_HELP_DOCS` **1:1 严格对齐**，完整收录三层配置中心原理、**6 大分组全部 58 项网页可视化系统设置**以及所有**宿主机编排与底层高级环境变量**。
 
 ## 目录
 
@@ -13,13 +13,13 @@
   - [1.2 `st_mtime_ns` 1 秒无感热重载与跨容器同步](#12-st_mtime_ns-1-秒无感热重载与跨容器同步)
   - [1.3 5 项敏感凭证掩码保护、`清空` 交互与 `STASH_115_MASTER_KEY` 加密](#13-5-项敏感凭证掩码保护清空-交互与-stash_115_master_key-加密)
   - [1.4 三大免保存连通性/路径自检按钮](#14-三大免保存连通性路径自检按钮)
-- [二、6 组 56 项可视化系统设置逐项完整字典](#二6-组-56-项可视化系统设置逐项完整字典)
+- [二、6 组 58 项可视化系统设置逐项完整字典](#二6-组-58-项可视化系统设置逐项完整字典)
   - [2.1 第 1 组：CloudDrive2 连接设置（`#01` ~ `#08`，共 8 项）](#21-第-1-组clouddrive2-连接设置01--08共-8-项)
   - [2.2 第 2 组：目录与三域路径映射（`#09` ~ `#17`，共 9 项）](#22-第-2-组目录与三域路径映射09--17共-9-项)
   - [2.3 第 3 组：Stash 联动与同源安全（`#18` ~ `#22`，共 5 项）](#23-第-3-组stash-联动与同源安全18--22共-5-项)
   - [2.4 第 4 组：网络代理与磁链解析源（`#23` ~ `#35`，共 13 项）](#24-第-4-组网络代理与磁链解析源23--35共-13-项)
   - [2.5 第 5 组：自动后处理与在库打标（`#36` ~ `#45`，共 10 项）](#25-第-5-组自动后处理与在库打标36--45共-10-项)
-  - [2.6 第 6 组：JHS 协同与常驻 Worker 开关（`#46` ~ `#56`，共 11 项）](#26-第-6-组jhs-协同与常驻-worker-开关46--56共-11-项)
+  - [2.6 第 6 组：JHS 协同与常驻 Worker 开关（`#46` ~ `#58`，共 13 项）](#26-第-6-组jhs-协同与常驻-worker-开关46--58共-13-项)
 - [三、宿主机编排与底层高级环境变量完整字典](#三宿主机编排与底层高级环境变量完整字典)
   - [3.1 Docker Compose 端口、镜像与宿主机卷目录变量](#31-docker-compose-端口镜像与宿主机卷目录变量)
   - [3.2 安全锁、主密钥与服务运行控制环境变量](#32-安全锁主密钥与服务运行控制环境变量)
@@ -51,7 +51,7 @@ flowchart LR
 
 > [!IMPORTANT]
 > **为什么改了 `.env` 重启容器后网页里的配置没变？**
-> 因为 **Tier 1 (`settings.json`) 优先级高于 Tier 2 (`.env`)**！只要你在网页点击过一次「保存配置并热重载」，全部 56 项 UI 配置即由 `settings.json` 持久化接管。此后修改这 56 项业务参数，请直接在网页「系统设置」面板修改并点击保存即可实时生效。
+> 因为 **Tier 1 (`settings.json`) 优先级高于 Tier 2 (`.env`)**！只要你在网页点击过一次「保存配置并热重载」，全部 58 项 UI 配置即由 `settings.json` 持久化接管。此后修改这 58 项业务参数，请直接在网页「系统设置」面板修改并点击保存即可实时生效。
 
 ### 1.2 `st_mtime_ns` 1 秒无感热重载与跨容器同步
 
@@ -81,10 +81,10 @@ flowchart LR
 
 ---
 
-## 二、6 组 56 项可视化系统设置逐项完整字典
+## 二、6 组 58 项可视化系统设置逐项完整字典
 
 > [!TIP]
-> 在网页「**任务中心 -> 系统设置**」中，全部 56 项配置标题右侧均配有蓝色的 **`?`** 帮助按钮——点击即可在当前输入框正下方展开内嵌说明卡片（支持边看边填、一键复制示例值、按 `Esc` 仅收起说明卡片而不关闭设置弹窗）。
+> 在网页「**任务中心 -> 系统设置**」中，全部 58 项配置标题右侧均配有蓝色的 **`?`** 帮助按钮——点击即可在当前输入框正下方展开内嵌说明卡片（支持边看边填、一键复制示例值、按 `Esc` 仅收起说明卡片而不关闭设置弹窗）。
 
 ### 2.1 第 1 组：CloudDrive2 连接设置（`#01` ~ `#08`，共 8 项）
 
@@ -312,7 +312,7 @@ flowchart LR
 
 ---
 
-### 2.6 第 6 组：JHS 协同与常驻 Worker 开关（`#46` ~ `#56`，共 11 项）
+### 2.6 第 6 组：JHS 协同与常驻 Worker 开关（`#46` ~ `#58`，共 13 项）
 
 | 编号 | UI 标签名 | UI 表单 / JSON 路径 | 对应环境变量 | 类型与默认值 | 约束与前提 |
 | :---: | :--- | :--- | :--- | :--- | :--- |
@@ -326,7 +326,9 @@ flowchart LR
 | **#53** | `常驻 Worker：STRM 在库打标器` | `workers.library_marker_enabled` | `WORKER_LIBRARY_MARKER_ENABLED` | `bool` / `false` | 需启动 `workers` Profile + `#19` |
 | **#54** | `常驻 Worker：123av 增量爬虫` | `workers.japanese_crawl_enabled` | `WORKER_JAPANESE_CRAWL_ENABLED` | `bool` / `false` | 需启动 `workers` Profile + `#19` |
 | **#55** | `常驻 Worker：演员日文名/头像补全` | `workers.performer_enrich_enabled` | `WORKER_PERFORMER_ENRICH_ENABLED` | `bool` / `false` | 需启动 `workers` Profile + `#19` |
-| **#56** | `影子只读保护模式 (shadow_readonly)` | `workers.shadow_readonly` | `WORKER_SHADOW_READONLY`<br/>*(硬锁 `STASH_115_SHADOW_MODE`)* | `bool` / `false` | 开启时一键拦截全部外部写操作 |
+| **#56** | `筛选批量二次确认阈值 (filter_confirm_threshold)` | `workers.filter_confirm_threshold` | `STASH_115_FILTER_CONFIRM_THRESHOLD` | `int` / `500` | 范围 `10 .. 10000`；超出需勾选二次确认 |
+| **#57** | `单批筛选最大影片硬上限 (max_filter_batch_size)` | `workers.max_filter_batch_size` | `STASH_115_MAX_FILTER_BATCH_SIZE` | `int` / `2000` | 范围 `50 .. 20000`；超出直接 `409` 拦截 |
+| **#58** | `影子只读保护模式 (shadow_readonly)` | `workers.shadow_readonly` | `WORKER_SHADOW_READONLY`<br/>*(硬锁 `STASH_115_SHADOW_MODE`)* | `bool` / `false` | 开启时一键拦截全部外部写操作 |
 
 #### 逐项详解与多场景填法
 
@@ -344,7 +346,11 @@ flowchart LR
   - **#53 `常驻 Worker：STRM 在库打标器` (`workers.library_marker_enabled`)**：托管 `stash_library_marker.py --apply --loop`（每 600 秒纯只读对比本地 `library_index_db` 与 `stash-go.sqlite`，每 60 秒批量冲刷 `pending_scenes` 打绿标，**100% 零 FUSE 扫描**）。注：即使不开启此常驻巡检 Worker，只要 `#44` 开启，网页日常转存成功仍会立即实时打绿标。
   - **#54 `常驻 Worker：123av 增量爬虫` (`workers.japanese_crawl_enabled`)**：托管 `japanese_full_crawl.py`（每 15 分钟刷新 `censored` / `uncensored` / `FC2` 最新前 2 页新片，并按检查点断点回溯导入历史番号元数据与封面进 Stash，是新空库全自动获取日本影片资料库的核心引擎）。
   - **#55 `常驻 Worker：演员日文名/头像补全` (`workers.performer_enrich_enabled`)**：托管 `japanese_performer_enrich.py --daemon`（每 300 秒巡检 Stash 中来自 123av 的演员，自动补全原版日文姓名与高清头像，状态记入 `performer-enrich.sqlite3` 不重复抓取）。
-- **#56 `影子只读保护模式 (shadow_readonly)` (`workers.shadow_readonly`)**
+- **#56 `筛选批量二次确认阈值 (filter_confirm_threshold)` (`workers.filter_confirm_threshold`)**
+  - **用途**：防误触第一道安全阀。当点击「筛选全部转存 115」或「本演员/厂商/标签/系列全部转存 115」时，系统先调用只读 `POST /api/batches/estimate` 秒级预计数；若匹配数超过该阈值（默认 `500` 部，合法范围 `10..10000`），前后端强制要求显式勾选确认复选框（`confirm_large: true`，弹窗默认焦点固定在「取消」）后才允许建批。
+- **#57 `单批筛选最大影片硬上限 (max_filter_batch_size)` (`workers.max_filter_batch_size`)**
+  - **用途**：防误触终极硬上限（默认 `2000` 部，合法范围 `50..20000`）。当空筛选全库或超大分类标签匹配影片数超过该上限时，前后端一律直接拒绝入库（`HTTP 409 BATCH_LIMIT_EXCEEDED`，数据库零新增行），从根源杜绝误触将数万部全库影片塞入解析队列。
+- **#58 `影子只读保护模式 (shadow_readonly)` (`workers.shadow_readonly`)**
   - **用途**：全局最高防误操作演练锁。勾选开启后，浏览、播放、磁链解析预览与连通性测试照常工作，但**一键拦截所有 115 离线投递、M3U8 下载、Stash/JHS 标签修改、后处理、磁链预取并立即停止 `stash-workers` 全部 4 个子进程**。日常正式使用时请保持**不勾选（`false`）**；若复选框灰显无法取消，说明宿主机设置了 `STASH_115_SHADOW_MODE=true` 硬锁。
 
 ---

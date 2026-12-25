@@ -1,6 +1,6 @@
 # 多场景部署拓扑、HTTPS 反代模板、备份迁移与故障排查 FAQ
 
-📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ [⚙️ 56 项配置与环境变量字典](./configuration-reference.md) ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ **🚀 多拓扑部署、反代与排障 FAQ（本文）**
+📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ [⚙️ 58 项配置与环境变量字典](./configuration-reference.md) ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ **🚀 多拓扑部署、反代与排障 FAQ（本文）**
 
 ---
 
@@ -266,7 +266,7 @@ stash.example.com {
 | 路径 | 备份重要度 | 包含的核心数据与漏备份后果 |
 | :--- | :---: | :--- |
 | **`.env`** | 🔴 **必备份（机密）** | 包含端口/卷路径以及至关重要的 **`STASH_115_MASTER_KEY`**！若启用了主密钥加密却丢了 `.env`，将无法解密 `settings.json` 中的 5 项 API Token/密码。 |
-| **`./data/stash-115/`** | 🔴 **必备份（核心）** | 包含 `settings.json`（全部 56 项可视化配置）与 `queue.sqlite3`（已抓取缓存的所有番号磁链索引、转存历史任务、播放缓存与变更审计日志）。 |
+| **`./data/stash-115/`** | 🔴 **必备份（核心）** | 包含 `settings.json`（全部 58 项可视化配置）与 `queue.sqlite3`（已抓取缓存的所有番号磁链索引、转存历史任务、播放缓存与变更审计日志）。 |
 | **`./metadata/`** | 🔴 **必备份（核心）** | 包含 Stash 主数据库 `stash-go.sqlite`（所有已导入的影片元数据、演员、厂商、系列及「已在库中」/ JHS 标签关系）。 |
 | **`./config/`** | 🔴 **必备份（核心）** | 包含 Stash 主配置文件 `config.yml`（登录账号哈希、API Key）、`custom.js` 与内置 `javdb.yml` 刮削器。 |
 | **`./data/ext-db/`** | 🟡 **强烈建议备份** | 包含 123av 爬虫检查点 `stash-japanese/`、演员补全进度库、在库打标状态 `stash-library/`、JHS 增量游标及你放入的可选欧美离线索引库。备份后无需重新回溯爬取。 |
@@ -391,7 +391,7 @@ docker image prune -f
   3. 检查 Stash「标签 (Tags)」管理中是否人为创建了两个仅大小写不同的同名 `已在库中` 标签导致 `ambiguous library tag` 冲突。
 
 ### Q12：为什么我修改了宿主机 `.env` 文件里的参数并 `docker compose restart`，网页设置里还是老配置？
-- **原因与解决**：遵循 **`Tier 1 (settings.json) > Tier 2 (.env) > Tier 3 (默认值)`** 法则。只要你在网页点过一次「保存配置并热重载」，全部 56 项 UI 配置即以 `./data/stash-115/settings.json` 为准。请直接在网页「系统设置」里修改并点击保存（1 秒热生效，根本不需要改 `.env` 也不需要重启容器）！
+- **原因与解决**：遵循 **`Tier 1 (settings.json) > Tier 2 (.env) > Tier 3 (默认值)`** 法则。只要你在网页点过一次「保存配置并热重载」，全部 58 项 UI 配置即以 `./data/stash-115/settings.json` 为准。请直接在网页「系统设置」里修改并点击保存（1 秒热生效，根本不需要改 `.env` 也不需要重启容器）！
 
 ### Q13：点击确认转存或打标签时提示 `409 当前处于影子灰度只读模式`（或网页只读开关灰显无法取消）？
 - **原因与解决**：
