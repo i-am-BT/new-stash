@@ -139,6 +139,8 @@ services:
       - ${EXT_JAVDB_WESTERN_DB_DIR:-./data/ext-db/javdb-western}:/app/ext-db/javdb-western
       - ${EXT_LIBRARY_DB_DIR:-./data/ext-db/stash-library}:/app/ext-db/stash-library
       - ${EXT_JHS_SYNC_DB_DIR:-./data/ext-db/stash-jhs-sync}:/app/ext-db/stash-jhs-sync
+      # Defaults to ./data/cd2-empty stub for zero-FUSE cold start; when enabling `--profile clouddrive2`
+      # or local FUSE postprocess, set CD2_FUSE_HOST_DIR in .env to a dedicated rshared path (e.g. ./data/cd2-shared).
       - type: bind
         source: ${CD2_FUSE_HOST_DIR:-./data/cd2-empty}
         target: /cd2-mount
@@ -269,6 +271,9 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       CLOUDDRIVE_HOME: /Config
     volumes:
+      # IMPORTANT: When enabling `--profile clouddrive2`, set `CD2_FUSE_HOST_DIR=./data/cd2-shared` in `.env`
+      # (never mount live 115 FUSE onto git-tracked `./data/cd2-empty`) and configure host `mount --make-rshared`
+      # first so `clouddrive2` (:shared) and `stash-115` (:rslave) bind the exact same FUSE directory.
       - ${CD2_FUSE_HOST_DIR:-./data/cd2-shared}:/CloudNAS:shared
       - ${CD2_CONFIG_DIR:-./data/clouddrive2/config}:/Config
     networks:
