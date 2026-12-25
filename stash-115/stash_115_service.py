@@ -1114,21 +1114,47 @@ def japanese_category(scene):
     return ""
 
 
+def _item_text(item, key: str) -> str:
+    try:
+        value = item[key]
+    except (KeyError, IndexError, TypeError):
+        value = None
+    return str(value or "")
+
+
 def postprocess_kind(item):
     metadata = {}
     try:
-        metadata = json.loads(item["metadata_json"] or "{}")
+        metadata = json.loads(_item_text(item, "metadata_json") or "{}")
     except (TypeError, ValueError):
         metadata = {}
     if not isinstance(metadata, dict):
         metadata = {}
-    searchable = " ".join(str(item[key] or "") for key in ("code", "title", "vid", "url"))
+    code = _item_text(item, "code")
+    title = _item_text(item, "title")
+    vid = _item_text(item, "vid")
+    url = _item_text(item, "url")
+    stash_id = _item_text(item, "stash_id").strip()
+    searchable = " ".join((code, title, vid, url))
     category = japanese_category(metadata)
     if category == "FC2" or re.search(r"(?<![A-Z0-9])FC2(?![A-Z0-9])", searchable, re.I):
         return "fc2"
     if category in {"anime", "uncensored", "censored"}:
         return "japanese"
-    if str(item["url"] or "").startswith("stashbox://stashdb/"):
+    url_lower = url.lower()
+    vid_lower = vid.lower()
+    if (
+        url_lower.startswith("stashbox://stashdb/")
+        or vid_lower.startswith(("stashbox:", "stashdb:"))
+        or bool(stash_id)
+        or is_western_scene(metadata)
+        or (
+            "javdb.com/v/" in url_lower
+            and not av123_scene_id(metadata)
+            and not av123_url(metadata.get("urls"))
+            and not vid_lower.startswith("123av:")
+        )
+    ):
         return "western"
     return "japanese"
 
@@ -1352,11 +1378,17 @@ def execute_postprocess_job(job: dict[str, Any], cfg: dict[str, Any]) -> bool:
             finish_postprocess_failure(job["id"], "后处理驱动为 webhook 但未配置 webhook_url")
             return False
         mark_postprocess(job["id"], phase="webhook")
+        webhook_token = os.environ.get("STASH_115_POSTPROCESS_WEBHOOK_TOKEN", "").strip()
+        headers: dict[str, str] = {}
+        if webhook_token:
+            headers["Authorization"] = f"Bearer {webhook_token}"
+        webhook_timeout = max(int(timeout or 0), 600)
         sess = requests.Session()
         sess.trust_env = False
         try:
             resp = sess.post(
                 webhook_url,
+                headers=headers,
                 json={
                     "job_id": job["id"],
                     "scene_id": job["scene_id"],
@@ -1369,9 +1401,12 @@ def execute_postprocess_job(job: dict[str, Any], cfg: dict[str, Any]) -> bool:
                     "ads_path": ads_path,
                     "output_path": output_path,
                 },
-                timeout=min(timeout, 300),
+                timeout=webhook_timeout,
             )
-            append_postprocess_log(job["id"], f"\nPOST {webhook_url} -> HTTP {resp.status_code}\n{resp.text[:4000]}\n")
+            append_postprocess_log(job["id"], f"\nPOST {webhook_url} -> HTTP {resp.status_code}\n{resp.text[:12000]}\n")
+            if resp.status_code in {409, 423} or (resp.status_code >= 300 and pipeline_lock_busy(resp.text)):
+                defer_postprocess_for_pipeline(job["id"], resp.text)
+                return False
             if resp.status_code >= 300:
                 finish_postprocess_failure(job["id"], f"Webhook 返回 HTTP {resp.status_code}", resp.text)
                 return False
@@ -1442,8 +1477,6 @@ def execute_postprocess_job(job: dict[str, Any], cfg: dict[str, Any]) -> bool:
 
 
 def claim_postprocess_jobs(dirs, derived: dict[str, str], now=None):
-    if not dirs:
-        return []
     now = time.time() if now is None else float(now)
     with db_lock, db_connect() as conn:
         rows = [
@@ -1453,13 +1486,15 @@ def claim_postprocess_jobs(dirs, derived: dict[str, str], now=None):
                 (now,),
             )
         ]
+        if not rows:
+            return []
         claimed = {
             row[0]
             for row in conn.execute(
                 "SELECT folder_name FROM postprocess_jobs WHERE folder_name!='' AND status!='waiting'"
             )
         }
-    available = [name for name in dirs if name not in claimed]
+    available = [name for name in (dirs or []) if name not in claimed]
     choices = []
     for job in rows:
         existing_name = str(job.get("folder_name") or "")
