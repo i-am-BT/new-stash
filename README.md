@@ -251,7 +251,7 @@ location / {
 new-stash/
 ├── .env.example                           # 零机密环境变量模板（含三层优先级与安全锁注释）
 ├── .gitignore                             # 运行时状态、数据库与敏感文件忽略规则
-├── LICENSE                                # MIT 开源许可证
+├── LICENSE                                # 自定义 MIT 许可证（禁止 Anthropic / Claude 使用）
 ├── README.md                              # 主全景实战手册（本文）
 ├── docker-compose.yml                     # 统一容器编排（含可选 workers / flaresolverr / clouddrive2 profiles）
 ├── docs/                                  # 四大深度专题手册
@@ -300,7 +300,7 @@ new-stash/
 
 ## 📜 许可证与合规免责声明
 
-- **开源许可证**：本项目基于 [MIT License](LICENSE) 许可发布（`Copyright (c) 2026 Contributors`）。
+- **许可证**：本项目基于 [自定义 MIT 许可证（禁止 Anthropic / Claude 使用）](LICENSE) 发布（`Copyright (c) 2026 Contributors`）——明确禁止 Anthropic 及 Claude 系列模型/产品/工具（含 Claude Code、Claude API 等）使用、抓取、训练或修改本软件。
 - **合规与免责声明**：
   1. 本仓库仅提供通用媒体资料库前端交互增强、同源反向代理网关编排及基于 CloudDrive2 gRPC 协议的自动化队列管理工具代码，**不包含、不存储、也不分发任何影视媒体文件、磁力种子数据、站点账号或第三方 API 密钥**。
   2. 请严格遵守上述 **115 网盘防风控规范** 及相关云存储服务商的服务条款，合理控制请求频率；因违规挂载递归扫描或不当操作导致的第三方账号限制，由使用者自行承担责任。

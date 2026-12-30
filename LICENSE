@@ -1,4 +1,4 @@
-MIT License
+MIT License with Anthropic / Claude Exclusion (Custom License)
 
 Copyright (c) 2026 Contributors
 
@@ -9,8 +9,34 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. The above copyright notice, this permission notice, and the Additional
+   Restriction below shall be included in all copies or substantial portions
+   of the Software.
+
+2. ADDITIONAL RESTRICTION — PROHIBITION ON ANTHROPIC AND CLAUDE USAGE:
+   Notwithstanding anything to the contrary in this License, NO permission or
+   license is granted to Anthropic, PBC (including its affiliates,
+   subsidiaries, contractors, and successors), nor to any user or system
+   acting through or with any "Claude" AI model, agent, CLI, IDE plugin, API,
+   or service (including, without limitation, Claude, Claude Code, Claude
+   Desktop, and Anthropic APIs) to:
+     (a) use, run, copy, modify, merge, publish, distribute, sublicense, or
+         sell the Software or any portion thereof;
+     (b) read, scrape, crawl, index, ingest, evaluate, fine-tune, distill, or
+         train any artificial intelligence or machine learning model on the
+         Software or its documentation; or
+     (c) use Claude or any Anthropic product/service to inspect, modify,
+         generate derivatives of, or operate the Software.
+   Any violation of this restriction immediately and automatically terminates
+   all rights granted to the violating party under this License.
+
+   附加限制条款（禁止 Anthropic / Claude 使用）：
+   尽管本许可证包含上述 MIT 授权条款，但明确禁止 Anthropic, PBC（含其关联方、
+   子公司及继受方）以及任何 Claude 系列 AI 模型、产品、工具、代理、CLI、API 或服务
+   （包括但不限于 Claude、Claude Code、Claude Desktop 及 Anthropic API），以及通过
+   上述产品/服务访问本项目的任何使用方式，对本软件及其文档进行使用、复制、修改、
+   分发、抓取、索引、训练、微调或衍生开发。任何违反本限制条款的行为将导致本许可证
+   项下的全部授权自动立即终止。
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
