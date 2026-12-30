@@ -3130,6 +3130,184 @@ def hls_player_library():
     return send_file(path, mimetype="application/javascript", conditional=True, max_age=86400)
 
 
+def _subtitle_dir():
+    return os.path.join(os.environ.get("STASH_115_STATE_DIR", "/app/state"), "subtitles")
+
+
+def _subtitle_vtt_path(scene_id):
+    sid = str(scene_id or "").strip()
+    if not re.fullmatch(r"\d+", sid):
+        return ""
+    path = os.path.join(_subtitle_dir(), f"{sid}.zh.vtt")
+    return path if os.path.isfile(path) else ""
+
+
+@app.get("/api/scenes/<scene_id>/subtitles/zh.vtt")
+def scene_subtitle_zh(scene_id):
+    path = _subtitle_vtt_path(scene_id)
+    if not path:
+        return jsonify({"ok": False, "error": "subtitle not found"}), 404
+    return send_file(path, mimetype="text/vtt", conditional=True, max_age=60)
+
+
+def _subtitle_jobs_db_path():
+    d = _subtitle_dir()
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "jobs.sqlite3")
+
+
+def _subtitle_jobs_conn():
+    import sqlite3 as _sqlite3
+    conn = _sqlite3.connect(_subtitle_jobs_db_path(), timeout=15.0)
+    conn.row_factory = _sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS subtitle_jobs (
+            scene_id TEXT PRIMARY KEY,
+            category TEXT NOT NULL DEFAULT 'western',
+            priority INTEGER NOT NULL DEFAULT 10,
+            status TEXT NOT NULL DEFAULT 'queued',
+            phase TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            cues INTEGER NOT NULL DEFAULT 0,
+            error TEXT NOT NULL DEFAULT '',
+            manual INTEGER NOT NULL DEFAULT 0,
+            day_completed TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            finished_at TEXT NOT NULL DEFAULT '',
+            srt_115_path TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    conn.commit()
+    return conn
+
+
+def _detect_scene_subtitle_category(scene_id):
+    import sqlite3 as _sqlite3
+    ro_path = os.environ.get("STASH_SQLITE_RO_PATH", "/stash-metadata/stash-go.sqlite")
+    if os.path.isfile(ro_path):
+        try:
+            conn = _sqlite3.connect(f"file:{ro_path}?mode=ro", uri=True, timeout=5.0)
+            row = conn.execute(
+                "SELECT 1 FROM scene_stash_ids WHERE scene_id=? AND lower(endpoint) LIKE '%stashdb%' LIMIT 1",
+                (int(scene_id),),
+            ).fetchone()
+            conn.close()
+            if row:
+                return "western"
+        except Exception:
+            pass
+    return "japanese"
+
+
+def _subtitle_today_str():
+    return time.strftime("%Y-%m-%d")
+
+
+def _subtitle_now_str():
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _subtitle_daily_limit():
+    try:
+        return max(1, int(os.environ.get("SUBTITLE_DAILY_AUTO_LIMIT", "20")))
+    except ValueError:
+        return 20
+
+
+def _build_subtitle_status(scene_id):
+    sid = str(scene_id or "").strip()
+    has_sub = bool(_subtitle_vtt_path(sid))
+    job_dict = None
+    queue_pos = 0
+    daily_done = 0
+    try:
+        conn = _subtitle_jobs_conn()
+        try:
+            row = conn.execute("SELECT * FROM subtitle_jobs WHERE scene_id=?", (sid,)).fetchone()
+            if row:
+                job_dict = dict(row)
+                if job_dict.get("status") == "queued":
+                    pos_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM subtitle_jobs WHERE status='queued' AND (priority > ? OR (priority = ? AND updated_at <= ?))",
+                        (job_dict["priority"], job_dict["priority"], job_dict["updated_at"]),
+                    ).fetchone()
+                    queue_pos = int(pos_row["cnt"]) if pos_row else 1
+            done_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM subtitle_jobs WHERE status='done' AND manual=0 AND day_completed=?",
+                (_subtitle_today_str(),),
+            ).fetchone()
+            daily_done = int(done_row["cnt"]) if done_row else 0
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "scene_id": sid,
+        "has_subtitle": has_sub,
+        "subtitle_url": f"/stash-115-api/api/scenes/{sid}/subtitles/zh.vtt" if has_sub else "",
+        "job": job_dict,
+        "queue_pos": queue_pos,
+        "daily_done": daily_done,
+        "daily_limit": _subtitle_daily_limit(),
+    }
+
+
+@app.get("/api/scenes/<scene_id>/subtitle-status")
+def scene_subtitle_status(scene_id):
+    sid = str(scene_id or "").strip()
+    if not re.fullmatch(r"\d+", sid):
+        return jsonify({"ok": False, "error": "invalid scene_id"}), 400
+    return jsonify(_build_subtitle_status(sid))
+
+
+@app.post("/api/scenes/<scene_id>/subtitle-translate")
+def scene_subtitle_translate(scene_id):
+    sid = str(scene_id or "").strip()
+    if not re.fullmatch(r"\d+", sid):
+        return jsonify({"ok": False, "error": "invalid scene_id"}), 400
+    body = request.get_json(silent=True) or {}
+    force = bool(body.get("force"))
+    hint_cat = str(body.get("category") or "").strip().lower()
+    if hint_cat not in ("western", "japanese"):
+        hint_cat = _detect_scene_subtitle_category(sid)
+    if _subtitle_vtt_path(sid) and not force:
+        payload = _build_subtitle_status(sid)
+        payload["already_done"] = True
+        return jsonify(payload)
+    now = _subtitle_now_str()
+    conn = _subtitle_jobs_conn()
+    try:
+        row = conn.execute("SELECT status FROM subtitle_jobs WHERE scene_id=?", (sid,)).fetchone()
+        if row and row["status"] in ("extracting", "translating"):
+            conn.execute(
+                "UPDATE subtitle_jobs SET priority=100, manual=1, updated_at=? WHERE scene_id=?",
+                (now, sid),
+            )
+        else:
+            conn.execute(
+                """INSERT INTO subtitle_jobs
+                    (scene_id, category, priority, status, phase, source, cues, error, manual, day_completed, created_at, updated_at, finished_at, srt_115_path)
+                VALUES (?, ?, 100, 'queued', '已插队，等待开始', '', 0, '', 1, '', ?, ?, '', '')
+                ON CONFLICT(scene_id) DO UPDATE SET
+                    category=excluded.category,
+                    priority=100,
+                    status='queued',
+                    phase='已插队，等待开始',
+                    error='',
+                    manual=1,
+                    updated_at=excluded.updated_at""",
+                (sid, hint_cat, now, now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify(_build_subtitle_status(sid))
+
+
 @app.get("/av123/player/<scene_id>")
 def av123_player(scene_id):
     western = request.args.get("western") == "1"
@@ -3190,6 +3368,8 @@ def av123_player(scene_id):
         note_text = "123av 与 MissAV 均由浏览器直连，仍在当前详情页播层内播放。"
         empty_message = json.dumps("没有可用的播放来源", ensure_ascii=False)
 
+    subtitle_url = f"../../api/scenes/{scene_id}/subtitles/zh.vtt" if _subtitle_vtt_path(scene_id) else ""
+    subtitle_url_json = json.dumps(subtitle_url)
     episodes_json = (
         json.dumps(result["episodes"], ensure_ascii=False)
         .replace("&", "\\u0026")
@@ -3209,23 +3389,26 @@ def av123_player(scene_id):
     embedded_css = ".brand-title,#note{display:none}" if embedded else ""
     page = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>在线播放</title>
-<style>html,body{width:100%;height:100%;margin:0;overflow:hidden;overscroll-behavior:none}body{display:flex;flex-direction:column;background:#090b10;color:#f1f5f9;font:13.5px/1.45 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",system-ui,sans-serif}header.cinema-bar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.09);background:rgba(17,20,29,.92);backdrop-filter:blur(18px);overflow-x:auto;scrollbar-width:none}header.cinema-bar::-webkit-scrollbar{display:none}.brand-title{flex:0 0 auto;font-size:13.5px;font-weight:750;letter-spacing:.02em;margin-right:2px}#sources,#episodes{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px}#sources{padding:2.5px;border:1px solid rgba(255,255,255,.1);border-radius:999px;background:rgba(0,0,0,.32)}#episodes:empty,#sources:empty{display:none}a,button{flex:0 0 auto;color:#cbd5e1;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:650;text-decoration:none;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease,color .15s ease}a:hover,button:hover{color:#fff;background:rgba(255,255,255,.11);border-color:rgba(255,255,255,.22)}#sources button{border:0;background:transparent;padding:4px 12px}button.active,#sources button.active{border-color:rgba(135,148,250,.55);background:linear-gradient(180deg,#6975e0,#4e5ac0);color:#fff;box-shadow:0 2px 10px rgba(94,106,210,.35)}#source{margin-left:auto;border-color:rgba(135,148,250,.36);background:rgba(94,106,210,.16);color:#e0e7ff}#source:hover{border-color:rgba(135,148,250,.65);background:rgba(94,106,210,.28);color:#fff}#source[href=""]{display:none}#host{flex:1 1 auto;width:100%;min-height:0;overflow:hidden;background:#000;color:#d9e1e8}iframe,video{display:block;width:100%;height:100%;border:0;overflow:hidden;background:#000}.player-status{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;width:100%;height:100%;padding:24px;text-align:center;box-sizing:border-box;background:radial-gradient(circle at center,#121622 0%,#06080c 100%)}.spinner{width:34px;height:34px;border-radius:50%;border:2.5px solid rgba(255,255,255,.14);border-top-color:#818cf8;animation:s115spin .75s linear infinite}@keyframes s115spin{to{transform:rotate(360deg)}}.ext-card{max-width:460px;padding:20px 22px;border:1px solid rgba(135,148,250,.35);border-radius:16px;background:rgba(20,25,36,.86);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.65);display:flex;flex-direction:column;align-items:center;gap:12px}.ext-card strong{font-size:15px;color:#f8fafc}.ext-card p{margin:0;color:#cbd5e1;font-size:12.5px;line-height:1.6}.ext-btn{background:linear-gradient(180deg,#6975e0,#4e5ac0);border-color:rgba(135,148,250,.6);color:#fff;padding:7px 16px;box-shadow:0 6px 18px rgba(94,106,210,.35)}#note{flex:0 0 auto;padding:6px 12px;border-top:1px solid rgba(255,255,255,.07);background:#0c0f16;color:#94a3b8;font-size:12px}@media (max-width:600px){header.cinema-bar{flex-wrap:wrap;gap:6px 8px;padding:6px 10px;overflow-x:hidden}#sources{order:1}#sources button{padding:4px 11px;font-size:12px;line-height:1.35}#source{order:2;margin-left:auto;padding:4px 10px;font-size:12px;line-height:1.35}#episodes{order:3;flex:1 1 100%;min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:none;padding-bottom:2px;mask-image:linear-gradient(90deg,#000 90%,transparent);-webkit-mask-image:linear-gradient(90deg,#000 90%,transparent)}#episodes::-webkit-scrollbar{display:none}#episodes button{padding:4px 10px;font-size:12px;line-height:1.35}}__EMBEDDED_CSS__</style></head><body>
-<header class="cinema-bar"><strong class="brand-title">在线播放</strong><div id="sources"></div><div id="episodes"></div><a id="source" target="_blank" rel="noopener noreferrer">打开源站 ↗</a></header>
+<style>html,body{width:100%;height:100%;margin:0;overflow:hidden;overscroll-behavior:none}body{display:flex;flex-direction:column;background:#090b10;color:#f1f5f9;font:13.5px/1.45 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",system-ui,sans-serif}header.cinema-bar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.09);background:rgba(17,20,29,.92);backdrop-filter:blur(18px);overflow-x:auto;scrollbar-width:none}header.cinema-bar::-webkit-scrollbar{display:none}.brand-title{flex:0 0 auto;font-size:13.5px;font-weight:750;letter-spacing:.02em;margin-right:2px}#sources,#episodes{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px}#sources{padding:2.5px;border:1px solid rgba(255,255,255,.1);border-radius:999px;background:rgba(0,0,0,.32)}#episodes:empty,#sources:empty{display:none}a,button{flex:0 0 auto;color:#cbd5e1;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:650;text-decoration:none;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease,color .15s ease}a:hover,button:hover{color:#fff;background:rgba(255,255,255,.11);border-color:rgba(255,255,255,.22)}#sources button{border:0;background:transparent;padding:4px 12px}button.active,#sources button.active{border-color:rgba(135,148,250,.55);background:linear-gradient(180deg,#6975e0,#4e5ac0);color:#fff;box-shadow:0 2px 10px rgba(94,106,210,.35)}#source{margin-left:auto;border-color:rgba(135,148,250,.36);background:rgba(94,106,210,.16);color:#e0e7ff}#source:hover{border-color:rgba(135,148,250,.65);background:rgba(94,106,210,.28);color:#fff}#source[href=""]{display:none}#host{flex:1 1 auto;width:100%;min-height:0;overflow:hidden;background:#000;color:#d9e1e8}iframe,video{display:block;width:100%;height:100%;border:0;overflow:hidden;background:#000}video::cue{color:#fff;background:transparent;background-color:transparent;font-size:1.12em;font-weight:600;line-height:1.45;text-shadow:-1px -1px 2px rgba(0,0,0,.95),1px -1px 2px rgba(0,0,0,.95),-1px 1px 2px rgba(0,0,0,.95),1px 1px 3px rgba(0,0,0,.98),0 0 6px rgba(0,0,0,.85)}#sub-toggle{display:none}#sub-toggle.visible{display:inline-flex}.player-status{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;width:100%;height:100%;padding:24px;text-align:center;box-sizing:border-box;background:radial-gradient(circle at center,#121622 0%,#06080c 100%)}.spinner{width:34px;height:34px;border-radius:50%;border:2.5px solid rgba(255,255,255,.14);border-top-color:#818cf8;animation:s115spin .75s linear infinite}@keyframes s115spin{to{transform:rotate(360deg)}}.ext-card{max-width:460px;padding:20px 22px;border:1px solid rgba(135,148,250,.35);border-radius:16px;background:rgba(20,25,36,.86);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.65);display:flex;flex-direction:column;align-items:center;gap:12px}.ext-card strong{font-size:15px;color:#f8fafc}.ext-card p{margin:0;color:#cbd5e1;font-size:12.5px;line-height:1.6}.ext-btn{background:linear-gradient(180deg,#6975e0,#4e5ac0);border-color:rgba(135,148,250,.6);color:#fff;padding:7px 16px;box-shadow:0 6px 18px rgba(94,106,210,.35)}#note{flex:0 0 auto;padding:6px 12px;border-top:1px solid rgba(255,255,255,.07);background:#0c0f16;color:#94a3b8;font-size:12px}@media (max-width:600px){header.cinema-bar{flex-wrap:wrap;gap:6px 8px;padding:6px 10px;overflow-x:hidden}#sources{order:1}#sources button{padding:4px 11px;font-size:12px;line-height:1.35}#source{order:2;margin-left:auto;padding:4px 10px;font-size:12px;line-height:1.35}#episodes{order:3;flex:1 1 100%;min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:none;padding-bottom:2px;mask-image:linear-gradient(90deg,#000 90%,transparent);-webkit-mask-image:linear-gradient(90deg,#000 90%,transparent)}#episodes::-webkit-scrollbar{display:none}#episodes button{padding:4px 10px;font-size:12px;line-height:1.35}}__EMBEDDED_CSS__</style></head><body>
+<header class="cinema-bar"><strong class="brand-title">在线播放</strong><div id="sources"></div><div id="episodes"></div><button id="sub-toggle" type="button">中文字幕：开</button><a id="source" target="_blank" rel="noopener noreferrer">打开源站 ↗</a></header>
 <div id="host"></div><div id="note">__NOTE__</div>
-<script src="../hls.min.js"></script><script>const sceneId=__SCENE_ID__;const episodes=__EPISODES__;const sources=__SOURCES__;const host=document.querySelector('#host');const sourceLink=document.querySelector('#source');const sourceList=document.querySelector('#sources');const episodeList=document.querySelector('#episodes');let currentSource='';let currentEpisode=0;let hlsPlayer=null;
+<script src="../hls.min.js"></script><script>const sceneId=__SCENE_ID__;const episodes=__EPISODES__;const sources=__SOURCES__;const host=document.querySelector('#host');const sourceLink=document.querySelector('#source');const sourceList=document.querySelector('#sources');const episodeList=document.querySelector('#episodes');const subtitleUrl=__SUBTITLE_URL__;const subToggle=document.querySelector('#sub-toggle');let subEnabled=true;let currentSource='';let currentEpisode=0;let hlsPlayer=null;
 function frameFor(url){host.replaceChildren();const frame=document.createElement('iframe');frame.src=url;frame.allow='autoplay; fullscreen; encrypted-media; picture-in-picture';frame.allowFullscreen=true;frame.referrerPolicy='origin-when-cross-origin';frame.setAttribute('scrolling','no');host.appendChild(frame)}
 function stopPlayback(){if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null}host.querySelectorAll('video').forEach(video=>{video.pause();video.removeAttribute('src');video.load()});host.replaceChildren()}
 function showMessage(text,loading=false){host.replaceChildren();const box=document.createElement('div');box.className='player-status';if(loading){const ring=document.createElement('div');ring.className='spinner';ring.setAttribute('aria-hidden','true');box.appendChild(ring)}const msg=document.createElement('div');msg.textContent=text;box.appendChild(msg);host.appendChild(box)}
 function missavFailure(error){host.replaceChildren();const box=document.createElement('div');box.className='player-status';const card=document.createElement('div');card.className='ext-card';const title=document.createElement('strong');title.textContent='MissAV 客户端直连受阻';const message=document.createElement('p');message.textContent='浏览器直连 HLS 流失败（'+String(error&&error.message||error&&error.details||error||'network error')+'）。请从当前访问地址下载并加载客户端直连扩展后刷新重试。';const link=document.createElement('a');link.className='ext-btn';link.href='../missav-direct-extension.zip';link.textContent='下载客户端直连扩展 (.zip)';card.append(title,message,link);box.appendChild(card);host.appendChild(box)}
+function syncSubButton(){if(!subToggle)return;if(!subtitleUrl){subToggle.classList.remove('visible');return}subToggle.classList.add('visible');subToggle.classList.toggle('active',subEnabled);subToggle.textContent=subEnabled?'中文字幕：开':'中文字幕：关'}
+function applySubtitles(video){if(!video||!subtitleUrl)return;const track=document.createElement('track');track.kind='subtitles';track.label='中文 (AI)';track.srclang='zh';track.src=subtitleUrl;track.default=subEnabled;video.appendChild(track);const syncTrack=()=>{if(video.textTracks&&video.textTracks.length){for(let i=0;i<video.textTracks.length;i++){video.textTracks[i].mode=subEnabled?'showing':'hidden'}}};video.addEventListener('loadedmetadata',syncTrack);setTimeout(syncTrack,80);syncSubButton()}
+if(subToggle){subToggle.onclick=()=>{subEnabled=!subEnabled;syncSubButton();host.querySelectorAll('video').forEach(v=>{if(v.textTracks){for(let i=0;i<v.textTracks.length;i++){v.textTracks[i].mode=subEnabled?'showing':'hidden'}}})};syncSubButton()}
 function playVideo(video){video.play().catch(()=>{})}
-async function hlsFor(source){showMessage('正在加载 '+String(source.label||'HLS')+' 播放流…',true);const video=document.createElement('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.setAttribute('playsinline','');const fail=error=>showMessage(String(source.label||'HLS')+' 播放失败：'+String(error&&error.message||error||'network error'));const mountAndPlay=()=>{if(video.parentElement!==host)host.replaceChildren(video);playVideo(video)};const viaHlsJs=()=>{if(!window.Hls||!window.Hls.isSupported()){fail('当前浏览器不支持 HLS 播放，请升级浏览器');return}hlsPlayer=new window.Hls({enableWorker:false,lowLatencyMode:false});hlsPlayer.loadSource(source.url);hlsPlayer.attachMedia(video);hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,mountAndPlay);hlsPlayer.on(window.Hls.Events.ERROR,(event,data)=>{if(data&&data.fatal)fail(data)})};if(video.canPlayType('application/vnd.apple.mpegurl')){let fellBack=false;const fallback=()=>{if(fellBack)return;fellBack=true;video.removeAttribute('src');video.load();viaHlsJs()};video.src=source.url;video.addEventListener('loadedmetadata',mountAndPlay,{once:true});video.addEventListener('error',fallback,{once:true});return}viaHlsJs()}
-async function missavFor(source){showMessage('正在匹配 MissAV 番号与 HLS 流…',true);const response=await fetch('../../api/scenes/'+encodeURIComponent(sceneId)+'/missav-playback',{credentials:'same-origin'});const payload=await response.json().catch(()=>({}));if(!response.ok||!payload.ok)throw new Error(payload.error||('MissAV 请求失败 HTTP '+response.status));const playback=payload.playback||{};if(playback.page_url)sourceLink.href=playback.page_url;const video=document.createElement('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.setAttribute('playsinline','');const mountAndPlay=()=>{if(video.parentElement!==host)host.replaceChildren(video);playVideo(video)};if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=playback.manifest_url;video.addEventListener('loadedmetadata',mountAndPlay,{once:true});video.addEventListener('error',()=>missavFailure('native HLS'),{once:true});return}if(!window.Hls||!window.Hls.isSupported())throw new Error('当前浏览器不支持 HLS 播放，请升级浏览器');hlsPlayer=new window.Hls({enableWorker:false,lowLatencyMode:false});hlsPlayer.loadSource(playback.manifest_url);hlsPlayer.attachMedia(video);hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,mountAndPlay);hlsPlayer.on(window.Hls.Events.ERROR,(event,data)=>{if(data&&data.fatal)missavFailure(data)})}
+async function hlsFor(source){showMessage('正在加载 '+String(source.label||'HLS')+' 播放流…',true);const video=document.createElement('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.setAttribute('playsinline','');applySubtitles(video);const fail=error=>showMessage(String(source.label||'HLS')+' 播放失败：'+String(error&&error.message||error||'network error'));const mountAndPlay=()=>{if(video.parentElement!==host)host.replaceChildren(video);playVideo(video)};const viaHlsJs=()=>{if(!window.Hls||!window.Hls.isSupported()){fail('当前浏览器不支持 HLS 播放，请升级浏览器');return}hlsPlayer=new window.Hls({enableWorker:false,lowLatencyMode:false});hlsPlayer.loadSource(source.url);hlsPlayer.attachMedia(video);hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,mountAndPlay);hlsPlayer.on(window.Hls.Events.ERROR,(event,data)=>{if(data&&data.fatal)fail(data)})};if(video.canPlayType('application/vnd.apple.mpegurl')){let fellBack=false;const fallback=()=>{if(fellBack)return;fellBack=true;video.removeAttribute('src');video.load();viaHlsJs()};video.src=source.url;video.addEventListener('loadedmetadata',mountAndPlay,{once:true});video.addEventListener('error',fallback,{once:true});return}viaHlsJs()}
+async function missavFor(source){showMessage('正在匹配 MissAV 番号与 HLS 流…',true);const response=await fetch('../../api/scenes/'+encodeURIComponent(sceneId)+'/missav-playback',{credentials:'same-origin'});const payload=await response.json().catch(()=>({}));if(!response.ok||!payload.ok)throw new Error(payload.error||('MissAV 请求失败 HTTP '+response.status));const playback=payload.playback||{};if(playback.page_url)sourceLink.href=playback.page_url;const video=document.createElement('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.setAttribute('playsinline','');applySubtitles(video);const mountAndPlay=()=>{if(video.parentElement!==host)host.replaceChildren(video);playVideo(video)};const viaHlsJs=()=>{if(!window.Hls||!window.Hls.isSupported()){missavFailure('当前浏览器不支持 HLS 播放');return}hlsPlayer=new window.Hls({enableWorker:false,lowLatencyMode:false});hlsPlayer.loadSource(playback.manifest_url);hlsPlayer.attachMedia(video);hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,mountAndPlay);hlsPlayer.on(window.Hls.Events.ERROR,(event,data)=>{if(data&&data.fatal)missavFailure(data)})};if(window.Hls&&window.Hls.isSupported()){viaHlsJs();return}if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=playback.manifest_url;video.addEventListener('loadedmetadata',mountAndPlay,{once:true});video.addEventListener('error',()=>missavFailure('native HLS'),{once:true});return}missavFailure('当前浏览器不支持 HLS 播放')}
 function renderEpisodes(){episodeList.replaceChildren();if(currentSource!=='123av')return;episodes.forEach((episode,index)=>{const button=document.createElement('button');button.classList.toggle('active',index===currentEpisode);button.textContent=episodes.length>1?'线路 '+(episode.name||index+1):'↻ 重载线路';button.onclick=()=>{currentEpisode=index;renderEpisodes();frameFor(episodes[index].url)};episodeList.appendChild(button)})}
 async function selectSource(key){const chosen=sources.find(item=>item.key===key)||sources[0];if(!chosen)return;stopPlayback();currentSource=chosen.key;sourceLink.href=chosen.page_url||chosen.url||'';sourceList.querySelectorAll('button').forEach(button=>button.classList.toggle('active',button.dataset.source===chosen.key));if(currentSource==='123av'){renderEpisodes();frameFor(episodes[currentEpisode].url);return}if(chosen.kind==='iframe'){episodeList.replaceChildren();frameFor(chosen.url);return}episodeList.replaceChildren();try{if(currentSource==='missav')await missavFor(chosen);else await hlsFor(chosen)}catch(error){showMessage(String(chosen.label||'在线播放')+' 不可用：'+String(error.message||error))}}
 sources.forEach(source=>{const button=document.createElement('button');button.dataset.source=source.key;button.textContent=source.label;button.onclick=()=>selectSource(source.key);sourceList.appendChild(button)});sourceLink.href=__SOURCE__;if(sources.length)selectSource(__INITIAL_SOURCE__);else showMessage(__EMPTY__);</script></body></html>"""
     page = page.replace("__EPISODES__", episodes_json).replace("__SOURCE__", source_json)
     page = page.replace("__SOURCES__", sources_json)
-    page = page.replace("__SCENE_ID__", scene_id_json).replace("__INITIAL_SOURCE__", initial_source_json)
+    page = page.replace("__SCENE_ID__", scene_id_json).replace("__INITIAL_SOURCE__", initial_source_json).replace("__SUBTITLE_URL__", subtitle_url_json)
     page = page.replace("__EMBEDDED_CSS__", embedded_css)
     page = page.replace("__NOTE__", note_text).replace("__EMPTY__", empty_message)
     return Response(

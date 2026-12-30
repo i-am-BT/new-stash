@@ -255,12 +255,23 @@ def _resolve_flare_url(url: str) -> str:
     return resolved
 
 
+def _resolve_proxy_url() -> str:
+    try:
+        return str((stash115_config.get_config().get("network") or {}).get("proxy_url") or "").strip()
+    except Exception:
+        return ""
+
+
 def _flare_session_command(flaresolverr_url: str, command: str, timeout: int,
                            session_id: str = "") -> str:
     flaresolverr_url = _resolve_flare_url(flaresolverr_url)
     body = {"cmd": command}
     if session_id:
         body["session"] = session_id
+    if command == "sessions.create":
+        proxy_url = _resolve_proxy_url()
+        if proxy_url:
+            body["proxy"] = {"url": proxy_url}
     try:
         response = requests.post(flaresolverr_url, json=body, timeout=timeout + 20)
         payload = response.json()
@@ -279,6 +290,10 @@ def _flare_get(page_url: str, flaresolverr_url: str, timeout: int,
     body = {"cmd": "request.get", "url": page_url, "maxTimeout": max(10, timeout) * 1000}
     if session_id:
         body["session"] = session_id
+    else:
+        proxy_url = _resolve_proxy_url()
+        if proxy_url:
+            body["proxy"] = {"url": proxy_url}
     try:
         response = requests.post(
             flaresolverr_url,

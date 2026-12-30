@@ -14,6 +14,7 @@
 | ⚙️ **[《6 组 58 项可视化系统设置与环境变量逐项字典》](docs/configuration-reference.md)** | 三层配置中心（`settings.json > .env > 默认值`）机制、**全部 58 项 UI 配置逐项填法字典**、宿主机编排与底层高级环境变量全表 | 调整系统设置 / 跨机对接 / 高级调优 |
 | 📖 **[《全功能操作详解、后处理协议与内置 CLI 工具手册》](docs/user-guide-and-cli.md)** | 三主题双栏工作台、**底部居中三态灵动操作岛**、详情页统一工具栏、**MissAV 浏览器扩展图文级安装与换域名重载指南**、4 大常驻 Worker、**5 个内置 CLI 工具实战命令**、`command_hook` 与 `webhook` JSON 协议 | 日常深度使用 / 存量 STRM 对账打标 / 对接自动刮削 |
 | 🚀 **[《多场景部署拓扑、HTTPS 反代模板、备份迁移与故障排查 FAQ》](docs/deployment-and-troubleshooting.md)** | 同机 CD2 / **内置 `clouddrive2` 容器初始化** / 跨机 NAS 三大拓扑、**Nginx / Caddy / 群晖 / Lucky / Cloudflare Tunnel** 模板、停机备份迁移 SOP、**16+ 症状排障 FAQ** | 容器编排部署 / 配 HTTPS 反代 / 遇报错速查 |
+| 🎬 **[《AI 自动中文字幕流水线与详情页插队翻译指南》](subtitle-pipeline/README.md)** | 详情页「立即翻译此片」插队按钮、内联播放器无黑框中文字幕、纯在线流抽音轨、本地 GPU Whisper + LLM 翻译及可选零扫盘同名 `.srt` 同步 | 需要为在线/网盘库自动生成中文字幕时 |
 
 ---
 

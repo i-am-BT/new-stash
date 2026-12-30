@@ -19,6 +19,7 @@
   const tagToggleId = 'stash-tag-multi-toggle';
   const tagBarId = 'stash-tag-multi-bar';
   const av123ButtonId = 'av123-playback-button';
+  const subtitleTranslateButtonId = 'stash-115-subtitle-translate-btn';
   const av123NoFileId = 'av123-no-file-playback';
   const av123OverlayId = 'av123-player-overlay';
   const av123ScrollLockClass = 'stash-av123-scroll-lock';
@@ -580,6 +581,10 @@
     #${sceneActionBarId} .s115-action-btn.is-play { border-color: rgba(52, 211, 153, 0.48); background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
     #${sceneActionBarId} .s115-action-btn.is-play:hover { border-color: rgba(52, 211, 153, 0.78); background: rgba(16, 185, 129, 0.28); color: #ecfdf5; }
     #${sceneActionBarId} .s115-action-btn.active { border-color: var(--s115-accent-border); background: var(--s115-accent-soft); color: #fff; }
+    #${sceneActionBarId} .s115-action-btn.is-sub-idle { border-color: rgba(139, 92, 246, 0.48); background: rgba(139, 92, 246, 0.16); color: #ddd6fe; }
+    #${sceneActionBarId} .s115-action-btn.is-sub-idle:hover { border-color: rgba(167, 139, 250, 0.8); background: rgba(139, 92, 246, 0.28); color: #fff; }
+    #${sceneActionBarId} .s115-action-btn.is-sub-busy { border-color: rgba(251, 191, 36, 0.55); background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+    #${sceneActionBarId} .s115-action-btn.is-sub-done { border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.15); color: #6ee7b7; }
     .stash-jhs-statuses { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--s115-border); border-radius: 999px; background: rgba(0, 0, 0, 0.24); }
     .stash-jhs-status-button { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.14s ease; }
     .stash-jhs-status-button:hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, 0.06); }
@@ -2214,6 +2219,149 @@
     toast._hideTimer = window.setTimeout(() => toast.remove(), 8000);
   }
 
+  let subtitleStatusCache = { sceneId: '', data: null };
+  let subtitlePollTimer = null;
+  let subtitleRequestedFor = '';
+
+  function stopSubtitlePolling() {
+    if (subtitlePollTimer) {
+      window.clearTimeout(subtitlePollTimer);
+      subtitlePollTimer = null;
+    }
+  }
+
+  function renderSubtitleActionButton(sceneId, payload) {
+    const bar = document.getElementById(sceneActionBarId);
+    const primaryGroup = bar ? bar.querySelector('.s115-actionbar-primary') : null;
+    if (!primaryGroup) return;
+    let btn = document.getElementById(subtitleTranslateButtonId);
+    if (!btn) {
+      btn = markOwnUi(document.createElement('button'));
+      btn.id = subtitleTranslateButtonId;
+      btn.type = 'button';
+      btn.className = 's115-action-btn is-sub-idle';
+    }
+    btn.dataset.sceneId = String(sceneId);
+    const job = payload && payload.job ? payload.job : null;
+    const status = job ? String(job.status || '') : '';
+    const hasSub = Boolean(payload && payload.has_subtitle);
+    const dailyInfo = payload && typeof payload.daily_done === 'number'
+      ? `（今日自动 ${payload.daily_done}/${payload.daily_limit || 20}）`
+      : '';
+
+    let label = '立即翻译此片';
+    let cls = 's115-action-btn is-sub-idle';
+    let title = '点击手动插队生成 AI 中文字幕（不占每日自动额度）' + dailyInfo;
+    let disabled = false;
+
+    if (status === 'queued') {
+      const pos = payload && payload.queue_pos ? ` #${payload.queue_pos}` : '';
+      label = `翻译排队中${pos}`;
+      cls = 's115-action-btn is-sub-busy';
+      title = (job.phase || '已进入翻译队列') + dailyInfo;
+      disabled = true;
+    } else if (status === 'extracting' || status === 'translating') {
+      label = job.phase || (status === 'translating' ? 'AI 翻译中…' : '抽取音频中…');
+      cls = 's115-action-btn is-sub-busy';
+      title = `正在后台生成中文字幕：${label}` + dailyInfo;
+      disabled = true;
+    } else if (hasSub) {
+      label = '中文字幕已就绪';
+      cls = 's115-action-btn is-sub-done';
+      const cues = job && job.cues ? `，共 ${job.cues} 条字幕` : '';
+      title = `本片已有 AI 中文字幕${cues}；在线播放时自动加载，点击可重新翻译` + dailyInfo;
+    } else if (status === 'no_source') {
+      label = '暂无在线源 · 重试翻译';
+      cls = 's115-action-btn is-sub-idle';
+      title = '上次未匹配到在线流，点击可插队重新尝试' + dailyInfo;
+    } else if (status === 'failed') {
+      label = '翻译失败 · 重试';
+      cls = 's115-action-btn is-sub-idle';
+      title = `上次失败：${job.error || '未知错误'}；点击可插队重试` + dailyInfo;
+    }
+
+    btn.className = cls;
+    btn.disabled = disabled;
+    btn.title = title;
+    btn.replaceChildren(
+      createSvgIcon('sparkles', 14),
+      taskCenterElement('span', '', label),
+    );
+    btn.onclick = () => {
+      if (btn.disabled) return;
+      if (hasSub) {
+        if (!window.confirm('本片已有 AI 中文字幕，确定要手动插队重新生成吗？')) return;
+        triggerSubtitleTranslate(sceneId, true);
+      } else {
+        triggerSubtitleTranslate(sceneId, false);
+      }
+    };
+    if (btn.parentElement !== primaryGroup) primaryGroup.appendChild(btn);
+  }
+
+  async function refreshSubtitleStatus(sceneId) {
+    const sid = String(sceneId);
+    stopSubtitlePolling();
+    try {
+      const payload = await fetchJson(`/api/scenes/${encodeURIComponent(sid)}/subtitle-status`, { method: 'GET' });
+      if (subtitleRequestedFor !== sid) return;
+      subtitleStatusCache = { sceneId: sid, data: payload };
+      renderSubtitleActionButton(sid, payload);
+      const st = payload && payload.job ? payload.job.status : '';
+      if (st === 'queued' || st === 'extracting' || st === 'translating') {
+        subtitlePollTimer = window.setTimeout(() => {
+          if (subtitleRequestedFor === sid) refreshSubtitleStatus(sid);
+        }, 5000);
+      }
+    } catch (_) {}
+  }
+
+  async function triggerSubtitleTranslate(sceneId, force = false) {
+    const sid = String(sceneId);
+    const btn = document.getElementById(subtitleTranslateButtonId);
+    if (btn) {
+      btn.disabled = true;
+      btn.replaceChildren(createSvgIcon('sparkles', 14), taskCenterElement('span', '', '正在提交插队…'));
+    }
+    try {
+      const westernHint = av123LastPlaybackMeta && av123LastPlaybackMeta.sceneId === sid
+        ? (av123LastPlaybackMeta.westernMode ? 'western' : 'japanese')
+        : '';
+      const payload = await fetchJson(`/api/scenes/${encodeURIComponent(sid)}/subtitle-translate`, {
+        method: 'POST',
+        body: JSON.stringify({ force: Boolean(force), category: westernHint }),
+      });
+      subtitleStatusCache = { sceneId: sid, data: payload };
+      renderSubtitleActionButton(sid, payload);
+      const st = payload && payload.job ? payload.job.status : '';
+      if (st === 'queued' || st === 'extracting' || st === 'translating') {
+        stopSubtitlePolling();
+        subtitlePollTimer = window.setTimeout(() => {
+          if (subtitleRequestedFor === sid) refreshSubtitleStatus(sid);
+        }, 4000);
+      }
+    } catch (err) {
+      if (btn) {
+        btn.disabled = false;
+        btn.replaceChildren(createSvgIcon('sparkles', 14), taskCenterElement('span', '', '提交失败 · 重试'));
+        btn.title = String(err && err.message || err);
+      }
+    }
+  }
+
+  function syncActionBarSubtitleButton(sceneId) {
+    const sid = String(sceneId);
+    if (subtitleStatusCache.sceneId === sid && subtitleStatusCache.data) {
+      renderSubtitleActionButton(sid, subtitleStatusCache.data);
+    } else {
+      renderSubtitleActionButton(sid, null);
+    }
+    if (subtitleRequestedFor !== sid) {
+      subtitleRequestedFor = sid;
+      refreshSubtitleStatus(sid);
+    }
+  }
+
   function syncActionBarPlaybackButton(sceneId) {
     const bar = document.getElementById(sceneActionBarId);
     const primaryGroup = bar ? bar.querySelector('.s115-actionbar-primary') : null;
@@ -2249,7 +2397,9 @@
     const existingBar = document.getElementById(sceneActionBarId);
     if (!scene) {
       if (existingBar) existingBar.remove();
-      [sceneButtonId, av123ButtonId, 'stash-jhs-status-buttons', tagToggleId, tagBarId].forEach(id => {
+      stopSubtitlePolling();
+      subtitleRequestedFor = '';
+      [sceneButtonId, av123ButtonId, subtitleTranslateButtonId, 'stash-jhs-status-buttons', tagToggleId, tagBarId].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.remove();
       });
@@ -2347,6 +2497,7 @@
     }
 
     syncActionBarPlaybackButton(scene.id);
+    syncActionBarSubtitleButton(scene.id);
     renderTagSelection();
   }
 
