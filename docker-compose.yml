@@ -71,7 +71,7 @@ services:
   stash-115:
     build:
       context: ./stash-115
-    image: ${STASH_115_IMAGE:-local/stash-115:latest}
+    image: ${STASH_115_IMAGE:-ghcr.io/i-am-bt/new-stash:latest}
     container_name: ${COMPOSE_PROJECT_NAME:-stash}-115
     init: true
     restart: unless-stopped
@@ -171,7 +171,7 @@ services:
         max-file: "3"
 
   stash-workers:
-    image: ${STASH_115_IMAGE:-local/stash-115:latest}
+    image: ${STASH_115_IMAGE:-ghcr.io/i-am-bt/new-stash:latest}
     container_name: ${COMPOSE_PROJECT_NAME:-stash}-workers
     profiles: ["workers"]
     init: true

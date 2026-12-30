@@ -4,6 +4,20 @@
 
 ---
 
+## 🐳 预构建多架构镜像（免本地编译）
+
+每次推送 `main` 或发布 `v*` 标签都会通过 GitHub Actions 自动构建 `linux/amd64` + `linux/arm64` 双架构镜像并发布至 GHCR：
+
+```bash
+# 直接拉取最新 stash-115 镜像
+docker pull ghcr.io/i-am-bt/new-stash:latest
+
+# Compose 一键拉取并启动（默认已指向 ghcr.io/i-am-bt/new-stash:latest）
+docker compose pull && docker compose up -d
+```
+
+---
+
 ## 📚 专题深度文档导航
 
 主 `README.md` 涵盖架构全景、防风控死线、快速部署、首次 4 步初始化与高频避坑速查；进阶参数字典、CLI 运维命令与多反代排障请按需查阅 `docs/` 四大专题手册：

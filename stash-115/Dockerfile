@@ -1,5 +1,9 @@
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.source="https://github.com/i-am-BT/new-stash" \
+      org.opencontainers.image.description="stash-115 service and workers for new-stash" \
+      org.opencontainers.image.licenses="LicenseRef-MITNC-1.1"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     STASH_115_BIND_HOST=0.0.0.0 \
