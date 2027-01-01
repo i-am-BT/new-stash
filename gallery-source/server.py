@@ -197,6 +197,26 @@ def _is_public_ip_obj(ip):
     )
 
 
+TRUSTED_PUBLIC_SUFFIXES = (
+    "everia.club",
+    "pornpics.com",
+    "wp.com",
+    "wordpress.com",
+    "blogger.com",
+    "blogspot.com",
+    "googleusercontent.com",
+    "ggpht.com",
+    "imgur.com",
+)
+
+
+def _is_trusted_public_host(host):
+    for suf in TRUSTED_PUBLIC_SUFFIXES:
+        if host == suf or host.endswith("." + suf):
+            return True
+    return False
+
+
 def is_safe_public_url(url):
     try:
         p = urllib.parse.urlparse(url or "")
@@ -212,6 +232,8 @@ def is_safe_public_url(url):
         or host.endswith(".localhost")
     ):
         return False
+    if _is_trusted_public_host(host):
+        return True
     try:
         ip = ipaddress.ip_address(host)
         return _is_public_ip_obj(ip)

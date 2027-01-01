@@ -112,48 +112,71 @@
     const st = document.createElement("style");
     st.id = "stash-gal-style-v3";
     st.textContent = `
-      /* === FIX: Stash GalleryCard .preview-button magnifying glass & solid cyan square bug === */
-      .gallery-card .preview-button {
+      /* === FIX: Global Stash .preview-button (GalleryCard + ImageCard) solid square bug === */
+      .preview-button {
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
         pointer-events: none;
       }
-      .gallery-card .preview-button .btn,
-      .gallery-card .preview-button .btn.btn-primary,
-      .gallery-card .preview-button .btn.btn-primary:focus,
-      .gallery-card .preview-button .btn.btn-primary:active {
+      .preview-button .btn,
+      .preview-button .btn.btn-primary,
+      .preview-button .btn.btn-primary:focus,
+      .preview-button .btn.btn-primary:active {
         pointer-events: auto;
-        width: 52px !important;
-        height: 52px !important;
-        min-width: 52px !important;
-        min-height: 52px !important;
+        width: 48px !important;
+        height: 48px !important;
+        min-width: 48px !important;
+        min-height: 48px !important;
         padding: 0 !important;
         border-radius: 999px !important;
-        background: rgba(11, 17, 27, 0.62) !important;
+        background: rgba(11, 17, 27, 0.64) !important;
         border: 1px solid rgba(255, 255, 255, 0.28) !important;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48) !important;
         color: #f8fafc !important;
         display: inline-flex !important;
         align-items: center !important;
         justify-content: center !important;
-        font-size: 20px !important;
+        font-size: 18px !important;
         line-height: 1 !important;
+        opacity: 0 !important;
         backdrop-filter: blur(8px) !important;
         -webkit-backdrop-filter: blur(8px) !important;
-        transition: transform .16s ease, background .16s ease, border-color .16s ease !important;
+        transition: opacity .18s ease, transform .16s ease, background .16s ease, border-color .16s ease !important;
       }
-      .gallery-card .preview-button .btn.btn-primary:hover {
+      .card:hover .preview-button .btn,
+      .image-card-preview:hover .preview-button .btn,
+      .preview-button .btn:hover,
+      .preview-button .btn:focus-visible {
+        opacity: 1 !important;
+      }
+      .preview-button .btn.btn-primary:hover {
         background: rgba(37, 117, 252, 0.88) !important;
         border-color: rgba(125, 211, 252, 0.9) !important;
         color: #ffffff !important;
         transform: scale(1.08) !important;
       }
-      .gallery-card .preview-button .btn svg {
-        width: 20px !important;
-        height: 20px !important;
+      .preview-button .btn svg,
+      .preview-button .fa-icon {
+        width: 19px !important;
+        height: 19px !important;
         fill: currentColor !important;
         opacity: 1 !important;
+        filter: none !important;
+      }
+      @media (hover: none), (pointer: coarse) {
+        .preview-button {
+          align-items: flex-end !important;
+          justify-content: flex-end !important;
+          padding: 8px !important;
+        }
+        .preview-button .btn {
+          width: 36px !important;
+          height: 36px !important;
+          min-width: 36px !important;
+          min-height: 36px !important;
+          opacity: 0.85 !important;
+        }
       }
 
       /* === Gallery Category Quick Boards (matches /scenes #stash-category-boards 1:1) === */
