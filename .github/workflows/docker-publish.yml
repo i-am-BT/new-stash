@@ -1,4 +1,4 @@
-name: Build and Publish Docker Image (GHCR)
+name: Build and Publish Docker Images (GHCR)
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
     tags: ["v*"]
     paths:
       - "stash-115/**"
+      - "gallery-source/**"
       - ".github/workflows/docker-publish.yml"
   workflow_dispatch:
 
@@ -15,10 +16,25 @@ env:
 
 jobs:
   build-and-push:
+    name: Build ${{ matrix.name }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: stash-115
+            context: ./stash-115
+            file: ./stash-115/Dockerfile
+            image_suffix: ""
+            cache_scope: stash-115
+          - name: stash-gallery
+            context: ./gallery-source
+            file: ./gallery-source/Dockerfile
+            image_suffix: "-gallery"
+            cache_scope: stash-gallery
 
     steps:
       - name: Checkout repository
@@ -41,7 +57,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image_suffix }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -51,11 +67,11 @@ jobs:
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
         with:
-          context: ./stash-115
-          file: ./stash-115/Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}

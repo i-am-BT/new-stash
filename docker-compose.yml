@@ -299,7 +299,7 @@ services:
   stash-gallery:
     build:
       context: ./gallery-source
-    image: ${STASH_GALLERY_IMAGE:-stash-gallery-source:latest}
+    image: ${STASH_GALLERY_IMAGE:-ghcr.io/i-am-bt/new-stash-gallery:latest}
     container_name: ${COMPOSE_PROJECT_NAME:-stash}-gallery
     profiles: ["gallery", "gallery-crawler"]
     restart: unless-stopped
@@ -336,7 +336,7 @@ services:
         max-file: "3"
 
   stash-gallery-crawler:
-    image: ${STASH_GALLERY_IMAGE:-stash-gallery-source:latest}
+    image: ${STASH_GALLERY_IMAGE:-ghcr.io/i-am-bt/new-stash-gallery:latest}
     container_name: ${COMPOSE_PROJECT_NAME:-stash}-gallery-crawler
     profiles: ["gallery-crawler"]
     restart: unless-stopped

@@ -9,11 +9,14 @@
 每次推送 `main` 或发布 `v*` 标签都会通过 GitHub Actions 自动构建 `linux/amd64` + `linux/arm64` 双架构镜像并发布至 GHCR：
 
 ```bash
-# 直接拉取最新 stash-115 镜像
+# 直接拉取最新 stash-115 / 可选图库镜像
 docker pull ghcr.io/i-am-bt/new-stash:latest
+docker pull ghcr.io/i-am-bt/new-stash-gallery:latest
 
-# Compose 一键拉取并启动（默认已指向 ghcr.io/i-am-bt/new-stash:latest）
+# Compose 一键拉取并启动（默认已指向 GHCR 多架构预构建镜像）
 docker compose pull && docker compose up -d
+# 如需一并启用可选在线写真图库与后台爬虫：
+# docker compose --profile gallery --profile gallery-crawler pull && docker compose --profile gallery --profile gallery-crawler up -d
 ```
 
 ---
