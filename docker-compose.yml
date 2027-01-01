@@ -50,6 +50,7 @@ services:
       - ${STASH_METADATA_DIR:-./metadata}:/metadata
       - ${STASH_CACHE_DIR:-./cache}:/cache
       - ${STASH_GENERATED_DIR:-./generated}:/generated
+      - ${STASH_GALLERIES_DIR:-./data/galleries}:/data/galleries
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -294,6 +295,78 @@ services:
       stash-net:
         aliases:
           - clouddrive2
+
+  stash-gallery:
+    build:
+      context: ./gallery-source
+    image: ${STASH_GALLERY_IMAGE:-stash-gallery-source:latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-stash}-gallery
+    profiles: ["gallery", "gallery-crawler"]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      GALLERY_BIND_HOST: 0.0.0.0
+      GALLERY_BIND_PORT: 13318
+      STASH_URL: http://stash:9999
+      STASH_API_KEY: ${STASH_API_KEY:-}
+      GALLERY_HOST_ROOT: /data/galleries
+      GALLERY_STASH_ROOT: /data/galleries
+      GALLERY_STATE_DIR: /app/state
+      GALLERY_PRIMARY_PROXY: ${GALLERY_PRIMARY_PROXY:-${OUTBOUND_PROXY:-}}
+      GALLERY_FALLBACK_PROXY: ${GALLERY_FALLBACK_PROXY:-}
+      GALLERY_STORAGE_LABEL: ${GALLERY_STORAGE_LABEL:-本地图库目录}
+      GALLERY_SCENE_SYNC_ENABLED: "false"
+      GALLERY_ALLOW_ANON_STASH: ${GALLERY_ALLOW_ANON_STASH:-false}
+    volumes:
+      - ${STASH_GALLERIES_DIR:-./data/galleries}:/data/galleries
+      - ${STASH_GALLERY_STATE_DIR:-./data/stash-gallery}:/app/state
+    depends_on:
+      stash:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      stash-net:
+        aliases:
+          - stash-gallery
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  stash-gallery-crawler:
+    image: ${STASH_GALLERY_IMAGE:-stash-gallery-source:latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-stash}-gallery-crawler
+    profiles: ["gallery-crawler"]
+    restart: unless-stopped
+    command: ["python3", "/app/entrypoint.py", "/app/crawler.py"]
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      STASH_URL: http://stash:9999
+      STASH_API_KEY: ${STASH_API_KEY:-}
+      GALLERY_HOST_ROOT: /data/galleries
+      GALLERY_STASH_ROOT: /data/galleries
+      GALLERY_STATE_DIR: /app/state
+      GALLERY_PRIMARY_PROXY: ${GALLERY_PRIMARY_PROXY:-${OUTBOUND_PROXY:-}}
+      GALLERY_FALLBACK_PROXY: ${GALLERY_FALLBACK_PROXY:-}
+    volumes:
+      - ${STASH_GALLERIES_DIR:-./data/galleries}:/data/galleries
+      - ${STASH_GALLERY_STATE_DIR:-./data/stash-gallery}:/app/state
+    depends_on:
+      stash:
+        condition: service_healthy
+      stash-gallery:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - stash-net
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
 networks:
   stash-net:

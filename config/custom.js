@@ -7086,3 +7086,13 @@
     attributeFilter: ['class', 'style'],
   });
 })();
+
+/* === Optional stash-gallery-source UI loader === */
+(function () {
+  if (document.getElementById("stash-gallery-source-script")) return;
+  var sc = document.createElement("script");
+  sc.id = "stash-gallery-source-script";
+  sc.src = "/stash-gallery-api/static/gallery-ui.js?v=8";
+  sc.defer = true;
+  document.head.appendChild(sc);
+})();
