@@ -3,15 +3,12 @@
   window.__stashGallerySourceV3Loaded = true;
 
   const API = "/stash-gallery-api";
-  const VIEWER_ADMIN_API = "/stash-viewer-admin-api";
   const BOARD_ID = "stash-gallery-category-boards";
   const TOOLBAR_BOX_ID = "stash-gal-toolbar-actions";
   const INLINE_PANEL_ID = "stash-gal-inline-viewer";
   const LIGHTBOX_ID = "stash-gal-lightbox";
   const TC_NAV_ID = "stash-gal-tc-nav";
   const TC_PANE_ID = "stash-gal-tc-pane";
-  const VU_NAV_ID = "stash-viewer-users-nav";
-  const VU_PANE_ID = "stash-viewer-users-pane";
   const SCENE_SYNC_WRAP_ID = "sg-scene-sync-actions";
   const SCENE_SYNC_BTN_ID = "sg-scene-sync-now";
 
@@ -37,10 +34,6 @@
     tcData: null,
     tcPoll: null,
     tcBadgeTs: 0,
-    vuActive: false,
-    vuSupported: null,
-    vuData: null,
-    vuMsg: "",
   };
 
   function esc(str) {
@@ -328,57 +321,16 @@
         border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.1); color: #fff;
       }
 
-      /* === Task Center Native Gallery Sync & Viewer Users Tabs === */
+      /* === Task Center Native Gallery Sync Tab === */
       #stash-task-center-modal.sg-tc-active .stash-task-center-body > :not(#${TC_PANE_ID}),
-      #stash-task-center-modal.sg-vu-active .stash-task-center-body > :not(#${VU_PANE_ID}),
-      #stash-task-center-modal.sg-tc-active .s115-wb-footer,
-      #stash-task-center-modal.sg-vu-active .s115-wb-footer {
+      #stash-task-center-modal.sg-tc-active .s115-wb-footer {
         display: none !important;
       }
-      #${TC_PANE_ID},
-      #${VU_PANE_ID} {
+      #${TC_PANE_ID} {
         display: none; flex-direction: column; gap: 14px; color: var(--s115-text, #e2edf8);
       }
-      #stash-task-center-modal.sg-tc-active #${TC_PANE_ID},
-      #stash-task-center-modal.sg-vu-active #${VU_PANE_ID} {
+      #stash-task-center-modal.sg-tc-active #${TC_PANE_ID} {
         display: flex !important;
-      }
-      #${VU_PANE_ID} .sgvu-form {
-        display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-        padding: 12px 14px; border-radius: 12px;
-        background: rgba(255,255,255,0.03); border: 1px solid var(--s115-border, rgba(126,178,230,0.16));
-      }
-      #${VU_PANE_ID} .sgvu-input {
-        flex: 1 1 140px; min-width: 125px;
-        height: 34px; padding: 0 11px; border-radius: 8px;
-        border: 1px solid var(--s115-border, rgba(126,178,230,0.22));
-        background: rgba(7,12,20,0.65); color: #eef6ff; font-size: 12.5px; outline: none;
-      }
-      #${VU_PANE_ID} .sgvu-input:focus { border-color: #38bdf8; }
-      #${VU_PANE_ID} .sgvu-row {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-        padding: 10px 13px; border-radius: 10px;
-        background: rgba(255,255,255,0.028); border: 1px solid var(--s115-border, rgba(126,178,230,0.14));
-        font-size: 12.5px;
-      }
-      #${VU_PANE_ID} .sgvu-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-      #${VU_PANE_ID} .sgvu-msg {
-        padding: 9px 12px; border-radius: 9px; font-size: 12.5px;
-        background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #bae6fd;
-      }
-      #${VU_PANE_ID} .sgtc-btn {
-        height: 32px; padding: 0 13px; border-radius: 999px;
-        border: 1px solid var(--s115-border, rgba(126,178,230,0.25));
-        background: rgba(255,255,255,0.05); color: #dce9f7;
-        font-size: 12px; font-weight: 600; cursor: pointer;
-        white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 4px;
-      }
-      #${VU_PANE_ID} .sgtc-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
-      #${VU_PANE_ID} .sgtc-btn.primary {
-        border: 0; background: var(--s115-accent-grad, linear-gradient(135deg, #0ea5e9, #2563eb)); color: #fff;
-      }
-      #${VU_PANE_ID} .sgtc-btn.danger {
-        border-color: rgba(248,113,113,0.45); background: rgba(239,68,68,0.14); color: #fecaca;
       }
       #${TC_PANE_ID} .sgtc-kpis {
         display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;
@@ -946,7 +898,6 @@
 
   function deactivateTcPane() {
     state.tcActive = false;
-    state.vuActive = false;
     if (state.tcPoll) {
       clearInterval(state.tcPoll);
       state.tcPoll = null;
@@ -954,12 +905,9 @@
     const modal = document.getElementById("stash-task-center-modal");
     if (modal) {
       modal.classList.remove("sg-tc-active");
-      modal.classList.remove("sg-vu-active");
     }
     const btn = document.getElementById(TC_NAV_ID);
     if (btn) btn.classList.remove("active");
-    const vbtn = document.getElementById(VU_NAV_ID);
-    if (vbtn) vbtn.classList.remove("active");
   }
 
   async function refreshTcData() {
@@ -1089,194 +1037,11 @@
     }
   }
 
-  /* === 4B. ADMIN VIEWER USERS MANAGEMENT TAB (Admin Gateway Only) === */
-  async function vuApi(path, method = "GET", body = null) {
-    const opts = { method, credentials: "same-origin" };
-    if (body !== null) {
-      opts.headers = { "Content-Type": "application/json" };
-      opts.body = JSON.stringify(body);
-    }
-    const res = await fetch(VIEWER_ADMIN_API + path, opts);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-    return data;
-  }
-
-  async function refreshVuData() {
-    try {
-      const data = await vuApi("/api/users");
-      state.vuSupported = true;
-      state.vuData = data;
-      const badge = document.querySelector(`#${VU_NAV_ID} .s115-wb-nav-badge`);
-      if (badge) {
-        badge.textContent = String(data.total || 0);
-        badge.hidden = false;
-      }
-      if (state.vuActive) renderVuPane();
-    } catch (_) {
-      if (state.vuSupported === null) state.vuSupported = false;
-    }
-  }
-
-  function genRandomPass() {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-    let out = "";
-    const arr = new Uint32Array(12);
-    crypto.getRandomValues(arr);
-    for (let i = 0; i < arr.length; i++) out += chars[arr[i] % chars.length];
-    return out;
-  }
-
-  function ensureVuShell(pane) {
-    if (pane.dataset.vuInit === "1") return;
-    pane.dataset.vuInit = "1";
-    pane.innerHTML = `
-      <div id="sgvu-msg-wrap" style="display:none;"></div>
-      <div class="sgvu-form">
-        <input id="sgvu-new-u" class="sgvu-input" autocomplete="off" placeholder="用户名（字母/数字）" />
-        <input id="sgvu-new-n" class="sgvu-input" autocomplete="off" placeholder="显示昵称（可选）" />
-        <input id="sgvu-new-p" class="sgvu-input" autocomplete="off" placeholder="初始密码（至少4位）" />
-        <input id="sgvu-new-note" class="sgvu-input" autocomplete="off" placeholder="备注（可选）" />
-        <div style="display:inline-flex;gap:6px;align-items:center;flex:none;">
-          <button type="button" class="sgtc-btn" id="sgvu-rand-pw">🎲 随机密码</button>
-          <button type="button" class="sgtc-btn primary" id="sgvu-create-btn">➕ 创建访客</button>
-        </div>
-      </div>
-      <div style="font-size:12px;color:#94a9be;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:0 2px;">
-        <span id="sgvu-summary-text">正在加载只读访客账号列表...</span>
-        <button type="button" class="sgtc-btn" id="sgvu-refresh-btn">🔄 刷新</button>
-      </div>
-      <div id="sgvu-list-wrap" style="display:flex;flex-direction:column;gap:8px;"></div>
-    `;
-
-    document.getElementById("sgvu-refresh-btn").onclick = refreshVuData;
-    document.getElementById("sgvu-rand-pw").onclick = () => {
-      const inp = document.getElementById("sgvu-new-p");
-      if (inp) inp.value = genRandomPass();
-    };
-    document.getElementById("sgvu-create-btn").onclick = async () => {
-      const uEl = document.getElementById("sgvu-new-u");
-      const nEl = document.getElementById("sgvu-new-n");
-      const pEl = document.getElementById("sgvu-new-p");
-      const noteEl = document.getElementById("sgvu-new-note");
-      const username = (uEl.value || "").trim();
-      const display_name = (nEl.value || "").trim();
-      const password = pEl.value || "";
-      const note = (noteEl.value || "").trim();
-      if (!username || !password) {
-        state.vuMsg = "请填写用户名和密码";
-        renderVuPane();
-        return;
-      }
-      try {
-        await vuApi("/api/users", "POST", { username, display_name, password, note });
-        uEl.value = "";
-        nEl.value = "";
-        pEl.value = "";
-        noteEl.value = "";
-        state.vuMsg = `已创建只读访客账号「${username}」（密码：${password}，请及时复制保存）`;
-        await refreshVuData();
-      } catch (e) {
-        state.vuMsg = "创建失败：" + e.message;
-        renderVuPane();
-      }
-    };
-  }
-
-  function renderVuPane() {
-    const pane = document.getElementById(VU_PANE_ID);
-    if (!pane) return;
-    ensureVuShell(pane);
-
-    const msgWrap = document.getElementById("sgvu-msg-wrap");
-    if (msgWrap) {
-      if (state.vuMsg) {
-        msgWrap.style.display = "";
-        msgWrap.innerHTML = `<div class="sgvu-msg">${esc(state.vuMsg)}</div>`;
-      } else {
-        msgWrap.style.display = "none";
-        msgWrap.innerHTML = "";
-      }
-    }
-
-    const d = state.vuData;
-    const sumEl = document.getElementById("sgvu-summary-text");
-    const listWrap = document.getElementById("sgvu-list-wrap");
-    if (!d) {
-      if (sumEl) sumEl.textContent = "正在加载只读访客账号列表...";
-      return;
-    }
-    const users = d.users || [];
-    if (sumEl) {
-      sumEl.textContent = `只读访客账号共 ${users.length} 个（仅限浏览与在线观看，服务端硬拦截所有修改/下载/设置请求 · 访客网关端口 :${d.viewer_port || 10081}）`;
-    }
-    if (!listWrap) return;
-
-    listWrap.innerHTML = users.length
-      ? users
-          .map(
-            (u) => `
-          <div class="sgvu-row">
-            <div>
-              <div style="font-weight:700;color:#f1f7ff;">
-                ${esc(u.username)}
-                ${u.display_name && u.display_name !== u.username ? `<span style="color:#94a9be;font-weight:500;">（${esc(u.display_name)}）</span>` : ""}
-                <span style="margin-left:6px;font-size:11px;padding:1px 7px;border-radius:999px;background:${u.enabled ? "rgba(16,185,129,0.16)" : "rgba(239,68,68,0.16)"};color:${u.enabled ? "#6ee7b7" : "#fca5a5"};">${u.enabled ? "已启用" : "已停用"}</span>
-              </div>
-              <div style="font-size:11.5px;color:#8fa3b8;margin-top:3px;">
-                在线会话: ${esc(u.active_sessions || 0)} · 累计登录: ${esc(u.login_count || 0)} 次
-                ${u.last_login_at ? ` · 最近登录: ${esc(u.last_login_at)} (${esc(u.last_login_ip || "-")})` : " · 尚未登录"}
-                ${u.note ? ` · 备注: ${esc(u.note)}` : ""}
-              </div>
-            </div>
-            <div class="sgvu-acts">
-              <button type="button" class="sgtc-btn" data-vu-act="toggle" data-id="${u.id}" data-en="${u.enabled ? 1 : 0}">${u.enabled ? "停用" : "启用"}</button>
-              <button type="button" class="sgtc-btn" data-vu-act="passwd" data-id="${u.id}" data-u="${esc(u.username)}">改密码</button>
-              <button type="button" class="sgtc-btn" data-vu-act="kick" data-id="${u.id}" data-u="${esc(u.username)}">踢下线</button>
-              <button type="button" class="sgtc-btn danger" data-vu-act="del" data-id="${u.id}" data-u="${esc(u.username)}">删除</button>
-            </div>
-          </div>`
-          )
-          .join("")
-      : `<div style="padding:26px;text-align:center;color:#8fa3b8;border:1px dashed rgba(126,178,230,0.2);border-radius:10px;">暂无访客账号，可在上方创建一个只读观影账号～</div>`;
-
-    listWrap.querySelectorAll("[data-vu-act]").forEach((btn) => {
-      btn.onclick = async () => {
-        const act = btn.dataset.vuAct;
-        const uid = btn.dataset.id;
-        const uname = btn.dataset.u || "";
-        try {
-          if (act === "toggle") {
-            const nextEn = btn.dataset.en !== "1";
-            await vuApi(`/api/users/${uid}/update`, "POST", { enabled: nextEn });
-            state.vuMsg = nextEn ? "已重新启用该账号" : "已停用该账号并强制下线";
-          } else if (act === "passwd") {
-            const npw = window.prompt(`请输入账号「${uname}」的新密码（至少 4 位，留空取消）：`, genRandomPass());
-            if (!npw) return;
-            await vuApi(`/api/users/${uid}/password`, "POST", { password: npw });
-            state.vuMsg = `已重置账号「${uname}」密码为：${npw}（旧会话已自动失效）`;
-          } else if (act === "kick") {
-            const r = await vuApi(`/api/users/${uid}/kick`, "POST", {});
-            state.vuMsg = `已踢下线账号「${uname}」（清除 ${r.revoked || 0} 个会话）`;
-          } else if (act === "del") {
-            if (!window.confirm(`确定永久删除只读访客账号「${uname}」吗？`)) return;
-            await vuApi(`/api/users/${uid}`, "DELETE");
-            state.vuMsg = `已删除账号「${uname}」`;
-          }
-          await refreshVuData();
-        } catch (e) {
-          state.vuMsg = "操作失败：" + e.message;
-          renderVuPane();
-        }
-      };
-    });
-  }
-
   function mountTaskCenterTab() {
     const modal = document.getElementById("stash-task-center-modal");
     if (!modal) return;
     const visible = isTaskCenterVisible();
-    if (!visible && (state.tcActive || state.vuActive)) {
+    if (!visible && state.tcActive) {
       deactivateTcPane();
     }
     const monSection = modal.querySelector(".s115-wb-nav-section");
@@ -1284,16 +1049,16 @@
     if (!monSection || !body) return;
 
     // Auto-deactivate if a native workbench nav item becomes active programmatically
-    if (state.tcActive || state.vuActive) {
+    if (state.tcActive) {
       const otherActive = Array.from(modal.querySelectorAll(".s115-wb-nav-item.active")).some(
-        (b) => b.id !== TC_NAV_ID && b.id !== VU_NAV_ID
+        (b) => b.id !== TC_NAV_ID
       );
       if (otherActive) deactivateTcPane();
     }
 
     // Bind native nav clicks & workbench search input to cleanly exit our custom tabs
     modal.querySelectorAll(".s115-wb-nav-item").forEach((btn) => {
-      if (btn.id === TC_NAV_ID || btn.id === VU_NAV_ID || btn.dataset.sgTcBound) return;
+      if (btn.id === TC_NAV_ID || btn.dataset.sgTcBound) return;
       btn.dataset.sgTcBound = "1";
       btn.addEventListener("click", () => deactivateTcPane());
     });
@@ -1348,48 +1113,10 @@
       body.appendChild(pane);
     }
 
-    // Mount Admin Viewer Users tab only when Admin Viewer API is available
-    if (visible && state.vuSupported === null) {
-      refreshVuData();
-    }
-    if (state.vuSupported && !document.getElementById(VU_NAV_ID)) {
-      const vbtn = document.createElement("button");
-      vbtn.id = VU_NAV_ID;
-      vbtn.type = "button";
-      vbtn.className = "s115-wb-nav-item";
-      vbtn.dataset.wbNav = "viewer-users";
-      vbtn.innerHTML = `
-        <span style="width:15px;text-align:center;font-size:13px;">👥</span>
-        <span class="s115-wb-nav-label">访客账号管理</span>
-        <span class="s115-wb-nav-badge" hidden>0</span>
-      `;
-      vbtn.onclick = () => {
-        deactivateTcPane();
-        modal.querySelectorAll(".s115-wb-nav-item.active").forEach((b) => b.classList.remove("active"));
-        vbtn.classList.add("active");
-        state.vuActive = true;
-        state.vuMsg = "";
-        modal.classList.add("sg-vu-active");
-        const h3 = modal.querySelector(".s115-wb-head-titles h3");
-        const sub = modal.querySelector(".s115-wb-head-sub");
-        if (h3) h3.textContent = "外网只读访客账号管理";
-        if (sub) sub.textContent = "分域名只读观影入口 · 随时创建/停用/改密/踢下线（零写权限）";
-        renderVuPane();
-        refreshVuData();
-      };
-      monSection.appendChild(vbtn);
-    }
-    if (state.vuSupported && !document.getElementById(VU_PANE_ID)) {
-      const vpane = document.createElement("div");
-      vpane.id = VU_PANE_ID;
-      body.appendChild(vpane);
-    }
-
     // Periodically refresh sidebar badge count whenever Task Center is open
     if (visible && Date.now() - state.tcBadgeTs > 8000) {
       state.tcBadgeTs = Date.now();
       refreshTcData();
-      if (state.vuSupported) refreshVuData();
     }
   }
 

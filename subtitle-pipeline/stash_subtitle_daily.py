@@ -21,29 +21,30 @@ from pathlib import Path
 
 import requests
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 DAILY_AUTO_LIMIT = int(os.environ.get("SUBTITLE_DAILY_AUTO_LIMIT", "20"))
-STASH_ENV_PATH = Path(os.environ.get("STASH_ENV_PATH", "/docker/stash/.env"))
-STASH_DB_PATH = os.environ.get("STASH_DB_PATH", "/docker/stash/metadata/stash-go.sqlite")
+STASH_ENV_PATH = Path(os.environ.get("STASH_ENV_PATH", str(REPO_ROOT / ".env")))
+STASH_DB_PATH = os.environ.get("STASH_DB_PATH", str(REPO_ROOT / "metadata/stash-go.sqlite"))
 STASH_GATEWAY_URL = os.environ.get("STASH_GATEWAY_URL", "http://127.0.0.1:9999").rstrip("/")
-SUBTITLE_DIR = Path(os.environ.get("SUBTITLE_DIR", "/var/lib/stash-115/subtitles"))
+SUBTITLE_DIR = Path(os.environ.get("SUBTITLE_DIR", str(REPO_ROOT / "data/stash-115/subtitles")))
 TMP_DIR = SUBTITLE_DIR / "_tmp"
 JOBS_DB_PATH = SUBTITLE_DIR / "jobs.sqlite3"
 AUDIO_PROXY = os.environ.get("AUDIO_PROXY", "").strip()
-AI_WORKER_URL = os.environ.get("AI_WORKER_URL", "http://127.0.0.1:8195").rstrip("/")
+AI_WORKER_URL = os.environ.get("AI_WORKER_URL", "http://127.0.0.1:13315").rstrip("/")
 IN_LIBRARY_TAG_ID = int(os.environ.get("IN_LIBRARY_TAG_ID", "0"))
 SUBTITLE_TAG_ID = os.environ.get("SUBTITLE_TAG_ID", "").strip()
 MAX_WORKERS = int(os.environ.get("HLS_DOWNLOAD_WORKERS", "8"))
 POLL_IDLE_SEC = int(os.environ.get("SUBTITLE_POLL_IDLE_SEC", "5"))
 
 # Optional zero-traversal .srt sync to cloud/local movie folder
-LIBRARY_INDEX_DB = os.environ.get("LIBRARY_INDEX_DB", "/var/lib/stash-library/index.sqlite3")
-STASH115_QUEUE_DB = os.environ.get("STASH115_QUEUE_DB", "/var/lib/stash-115/queue.sqlite3")
+LIBRARY_INDEX_DB = os.environ.get("LIBRARY_INDEX_DB", str(REPO_ROOT / "data/ext-db/stash-library/index.sqlite3"))
+STASH115_QUEUE_DB = os.environ.get("STASH115_QUEUE_DB", str(REPO_ROOT / "data/stash-115/queue.sqlite3"))
 STRM_PREFIX = os.environ.get("STRM_PREFIX", "").strip()
 CLOUD_MOUNT_ROOT = os.environ.get("CLOUD_MOUNT_ROOT", "").strip()
 MOVIE_SUBDIR = os.environ.get("MOVIE_SUBDIR", "").strip()
 FFMPEG_DOCKER_CONTAINER = os.environ.get("FFMPEG_DOCKER_CONTAINER", "stash-115").strip()
 FFMPEG_CONTAINER_STATE_DIR = os.environ.get("FFMPEG_CONTAINER_STATE_DIR", "/app/state").rstrip("/")
-STASH_115_CODE_DIR = os.environ.get("STASH_115_CODE_DIR", "/docker/stash/stash-115")
+STASH_115_CODE_DIR = os.environ.get("STASH_115_CODE_DIR", str(REPO_ROOT / "stash-115"))
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".webm"}
 
 

@@ -14,10 +14,10 @@
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `STASH_GATEWAY_URL` | `http://127.0.0.1:9999` | Stash 同源网关地址 |
-| `STASH_API_KEY` / `STASH_ENV_PATH` | `/docker/stash/.env` | Stash API Key 或 `.env` 路径 |
-| `STASH_DB_PATH` | `/docker/stash/metadata/stash-go.sqlite` | Stash SQLite 只读路径 |
-| `SUBTITLE_DIR` | `/var/lib/stash-115/subtitles` | 与 `stash-115` 共享的字幕及队列库目录 |
-| `AI_WORKER_URL` | `http://127.0.0.1:8195` | GPU 翻译 Worker 地址 |
+| `STASH_API_KEY` / `STASH_ENV_PATH` | `./.env` | Stash API Key 或 `.env` 路径 |
+| `STASH_DB_PATH` | `./metadata/stash-go.sqlite` | Stash SQLite 只读路径 |
+| `SUBTITLE_DIR` | `./data/stash-115/subtitles` | 与 `stash-115` 共享的字幕及队列库目录 |
+| `AI_WORKER_URL` | `http://127.0.0.1:13315` | GPU 翻译 Worker 地址 |
 | `AUDIO_PROXY` | 空（直连） | 可选专用 HTTP/HTTPS 代理，仅用于抽取在线流音频 |
 | `SUBTITLE_DAILY_AUTO_LIMIT` | `20` | 每日自动翻译上限（手动插队不计入） |
 | `IN_LIBRARY_TAG_ID` | `0`（不限） | 可选：仅自动翻译带指定「已在库中」标签的影片 |
@@ -29,5 +29,5 @@
 | :--- | :--- | :--- |
 | `WHISPER_MODEL_DIR` | `./models/faster-whisper-large-v3-turbo` | CTranslate2 格式 Whisper 模型目录 |
 | `WHISPER_DEVICE` / `WHISPER_COMPUTE_TYPE` | `cuda` / `int8` | 推理设备与量化精度 |
-| `LLM_URL` / `LLM_MODEL` | `http://127.0.0.1:18291/v1/chat/completions` | OpenAI 兼容翻译模型接口与模型名 |
-| `LISTEN_HOST` / `LISTEN_PORT` | `0.0.0.0` / `8195` | Worker 监听地址与端口 |
+| `LLM_URL` / `LLM_MODEL` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI 兼容翻译模型接口与模型名 |
+| `LISTEN_HOST` / `LISTEN_PORT` | `0.0.0.0` / `13315` | Worker 监听地址与端口 |

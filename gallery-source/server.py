@@ -18,7 +18,6 @@ import os
 import re
 import secrets
 import socket
-import subprocess
 import threading
 import time
 import urllib.error
@@ -49,8 +48,8 @@ INDEX_LOCK_FILE = STATE_DIR / "index.lock"
 PRIMARY_PROXY = (os.environ.get("GALLERY_PRIMARY_PROXY") or os.environ.get("OUTBOUND_PROXY") or "").strip()
 FALLBACK_PROXY = (os.environ.get("GALLERY_FALLBACK_PROXY") or "").strip()
 ALLOW_ANON_STASH = os.environ.get("GALLERY_ALLOW_ANON_STASH", "false").strip().lower() in ("1", "true", "yes")
-SCENE_SYNC_ENABLED = os.environ.get("GALLERY_SCENE_SYNC_ENABLED", "false").strip().lower() in ("1", "true", "yes")
-STASH_WORKERS_CONTAINER = os.environ.get("STASH_WORKERS_CONTAINER", "stash-workers").strip() or "stash-workers"
+SCENE_SYNC_WEBHOOK_URL = os.environ.get("GALLERY_SCENE_SYNC_WEBHOOK_URL", "").strip()
+SCENE_SYNC_ENABLED = bool(SCENE_SYNC_WEBHOOK_URL)
 MAX_REMOTE_BYTES = 25 * 1024 * 1024
 MAX_REDIRECTS = 3
 ITEM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -1074,132 +1073,28 @@ def run_catalog_sync(pages_per_cat=1):
 
 
 def run_scenes_sync():
-    errors = []
-    western_added = 0
-    jp_created = 0
     try:
-        # 1. Trigger Western recent index + import (StashDB -> SQLite -> Stash)
-        ts_start = int(time.time())
+        if not SCENE_SYNC_WEBHOOK_URL or not is_safe_public_url(SCENE_SYNC_WEBHOOK_URL):
+            raise RuntimeError("GALLERY_SCENE_SYNC_WEBHOOK_URL is not configured")
+        req = urllib.request.Request(SCENE_SYNC_WEBHOOK_URL, data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SafeRedirectHandler())
+        with opener.open(req, timeout=60) as resp:
+            raw = resp.read(65536).decode("utf-8", "ignore")
+        added = 0
         try:
-            r1 = subprocess.run(
-                ["systemctl", "restart", "stashbox-western-index.service"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=30,
-            )
-            if r1.returncode != 0:
-                errors.append("欧美索引服务重启失败: " + (r1.stderr or "").strip()[:120])
-            else:
-                time.sleep(7)
-                with _state_lock:
-                    _scene_sync_state["stage"] = "正在同步欧美新短片入库（JavDB + StashDB）..."
-                r2 = subprocess.run(
-                    ["systemctl", "restart", "stash-western-import.service"],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=30,
-                )
-                if r2.returncode != 0:
-                    errors.append("欧美入库服务重启失败: " + (r2.stderr or "").strip()[:120])
-                else:
-                    for _ in range(10):
-                        time.sleep(1.5)
-                        jr = subprocess.run(
-                            [
-                                "journalctl",
-                                "-u",
-                                "stash-western-import.service",
-                                "--since",
-                                "@%d" % ts_start,
-                                "--no-pager",
-                            ],
-                            check=False,
-                            capture_output=True,
-                            text=True,
-                            timeout=10,
-                        )
-                        matches = re.findall(r"recent_complete\s+stats=(\{[^\n]+\})", jr.stdout or "")
-                        if matches:
-                            try:
-                                st_obj = json.loads(matches[-1])
-                                western_added = int(st_obj.get("matched") or 0) + int(st_obj.get("base") or 0)
-                            except Exception:
-                                pass
-                            break
-        except Exception as e:
-            errors.append("欧美同步异常: " + str(e))
-
-        # 2. Trigger Japanese page-1 recent sync (censored / uncensored / FC2, no-checkpoint)
-        with _state_lock:
-            _scene_sync_state.update(
-                western_added=western_added,
-                added=western_added,
-                stage="正在同步日系最新短片（有码 / 无码 / FC2）...",
-            )
-        try:
-            jp_cmd = [
-                "docker",
-                "exec",
-                STASH_WORKERS_CONTAINER,
-                "python3",
-                "/app/japanese_stash_import.py",
-                "--apply",
-                "--page",
-                "1",
-                "--pages",
-                "1",
-                "--limit",
-                "30",
-                "--interval",
-                "0.5",
-                "--no-checkpoint",
-                "--category",
-                "censored",
-                "--category",
-                "uncensored",
-                "--category",
-                "FC2",
-            ]
-            res = subprocess.run(
-                jp_cmd,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=180,
-            )
-            out = (res.stdout or "").strip()
-            brace_idx = out.find("{")
-            if brace_idx >= 0:
-                report = json.loads(out[brace_idx:])
-                cats = report.get("categories") or {}
-                for rows in cats.values():
-                    for row in rows if isinstance(rows, list) else []:
-                        r_obj = row.get("result") or {}
-                        jp_created += int(r_obj.get("created") or 0)
-            elif res.returncode != 0:
-                err_tail = ((res.stderr or "") + " " + out).strip()[-180:]
-                errors.append("日系同步返回 %d: %s" % (res.returncode, err_tail))
-        except Exception as e:
-            errors.append("日系同步异常: " + str(e))
-
-        total_added = western_added + jp_created
-        err_str = "；".join(errors)
-        stage = "同步完成：新增 %d 部（欧美 +%d · 日系 +%d）" % (total_added, western_added, jp_created)
-        if err_str:
-            stage += "（部分提示：" + err_str + "）"
+            obj = json.loads(raw or "{}")
+            added = int(obj.get("added") or 0)
+        except Exception:
+            pass
         with _state_lock:
             _scene_sync_state.update(
                 running=False,
-                added=total_added,
-                jp_created=jp_created,
-                western_added=western_added,
-                stage=stage,
+                added=added,
+                jp_created=0,
+                western_added=0,
+                stage="同步完成：新增 %d 部" % added,
                 last_sync=time.strftime("%Y-%m-%d %H:%M:%S"),
-                error=err_str,
+                error="",
             )
     except Exception as e:
         with _state_lock:

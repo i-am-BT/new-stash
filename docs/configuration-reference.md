@@ -375,7 +375,7 @@ flowchart LR
 | `STASH_METADATA_DIR` | `./metadata` | 挂载至 `stash:/metadata`（读写）及 `stash-115:/stash-metadata:ro`、`stash-workers:/stash-metadata:ro`（只读）的数据库目录（含 `stash-go.sqlite`）。 |
 | `STASH_CACHE_DIR` | `./cache` | Stash 临时缓存目录（`/cache`）。 |
 | `STASH_GENERATED_DIR` | `./generated` | Stash 生成预览图/切片目录（`/generated`）。 |
-| `STASH_115_IMAGE` | `ghcr.io/i-am-bt/new-stash:latest` | 本地构建的 `stash-115`（与 `stash-workers` 共用）运行时镜像标签。 |
+| `STASH_115_IMAGE` | `ghcr.io/i-am-bt/new-stash:latest` | GHCR 多架构预构建的 `stash-115`（与 `stash-workers` 共用）运行时镜像（亦可通过 `--build` 本地覆盖构建）。 |
 | `STASH_115_STATE_DIR` | 宿主机 `./data/stash-115`<br/>（容器内固定 `/app/state`） | 持久化存放 `settings.json`（可视化设置）与 `queue.sqlite3`（任务队列、磁链缓存、播放缓存与设置审计表）的核心状态目录。 |
 | `M3U8_OUTPUT_DIR` | `./data/downloads/m3u8` | 挂载至 `stash-115:/downloads/m3u8` 的宿主机本地物理磁盘目录（🚨 **严禁指向 FUSE 网盘**）。 |
 | `CD2_FUSE_HOST_DIR` | `./data/cd2-empty` | 宿主机 CloudDrive2 导出的 FUSE 根目录（以 `rslave` 传播挂载至 `stash-115:/cd2-mount`）。不开自动后处理时保持指向 `./data/cd2-empty` 空桩即可；启用内置 `clouddrive2` Profile 时需改为独立共享目录如 `./data/cd2-shared` 并设置 `mount --make-rshared`。 |
