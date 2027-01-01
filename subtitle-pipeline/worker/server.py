@@ -6,6 +6,7 @@ Local GPU AI Subtitle Worker for new-stash.
 """
 
 import gc
+import hmac
 import json
 import os
 import re
@@ -32,6 +33,7 @@ SCHEDULER_STATUS_URL = os.environ.get("SCHEDULER_STATUS_URL", "").strip()
 REQUIRED_TEXT_MODEL = os.environ.get("REQUIRED_TEXT_MODEL", "").strip()
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "13315"))
+WORKER_API_TOKEN = os.environ.get("WORKER_API_TOKEN", "").strip()
 
 JOB_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
@@ -252,6 +254,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _check_worker_auth(self) -> bool:
+        if not WORKER_API_TOKEN:
+            return True
+        auth = (self.headers.get("Authorization") or "").strip()
+        expected = f"Bearer {WORKER_API_TOKEN}"
+        if hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8")):
+            return True
+        self._send_json(401, {"ok": False, "error": "unauthorized (invalid WORKER_API_TOKEN)"})
+        return False
+
     def do_GET(self):
         if urllib.parse.urlsplit(self.path).path == "/health":
             used, total = gpu_stats()
@@ -262,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self):
+        if not self._check_worker_auth():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path != "/transcribe-and-translate":
             self._send_json(404, {"ok": False, "error": "not_found"})

@@ -1,25 +1,26 @@
-# 7 组 73 项可视化系统设置与环境变量逐项字典
+# 7 组 74 项可视化系统设置与环境变量逐项字典
 
-📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ **⚙️ 58 项配置与环境变量字典（本文）** ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
+📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ **⚙️ 74 项配置与环境变量字典（本文）** ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
 
 ---
 
-本文档与源码 `stash-115/stash115_config.py`、`stash-115/stash_115_service.py`、`docker-compose.yml` 及前端 `config/custom.js` 的 `SETTINGS_HELP_DOCS` **1:1 严格对齐**，完整收录三层配置中心原理、**6 大分组全部 73 项网页可视化系统设置**以及所有**宿主机编排与底层高级环境变量**。
+本文档与源码 `stash-115/stash115_config.py`、`stash-115/stash_115_service.py`、`docker-compose.yml` 及前端 `config/custom.js` 的 `SETTINGS_HELP_DOCS` **1:1 严格对齐**，完整收录三层配置中心原理、**7 大分组全部 74 项网页可视化系统设置**以及所有**宿主机编排与底层高级环境变量**。
 
 ## 目录
 
 - [一、三层配置中心、1 秒热重载与密钥加密机制](#一三层配置中心1-秒热重载与密钥加密机制)
   - [1.1 三层配置覆盖优先级（Tier 1 > Tier 2 > Tier 3）](#11-三层配置覆盖优先级tier-1--tier-2--tier-3)
   - [1.2 `st_mtime_ns` 1 秒无感热重载与跨容器同步](#12-st_mtime_ns-1-秒无感热重载与跨容器同步)
-  - [1.3 5 项敏感凭证掩码保护、`清空` 交互与 `STASH_115_MASTER_KEY` 加密](#13-5-项敏感凭证掩码保护清空-交互与-stash_115_master_key-加密)
-  - [1.4 三大免保存连通性/路径自检按钮](#14-三大免保存连通性路径自检按钮)
-- [二、7 组 73 项可视化系统设置逐项完整字典](#二6-组-58-项可视化系统设置逐项完整字典)
+  - [1.3 8 项敏感凭证掩码保护、`清空` 交互与 `STASH_115_MASTER_KEY` 加密](#13-8-项敏感凭证掩码保护清空-交互与-stash_115_master_key-加密)
+  - [1.4 四大免保存连通性/路径自检按钮](#14-四大免保存连通性路径自检按钮)
+- [二、7 组 74 项可视化系统设置逐项完整字典](#二7-组-74-项可视化系统设置逐项完整字典)
   - [2.1 第 1 组：CloudDrive2 连接设置（`#01` ~ `#08`，共 8 项）](#21-第-1-组clouddrive2-连接设置01--08共-8-项)
   - [2.2 第 2 组：目录与三域路径映射（`#09` ~ `#17`，共 9 项）](#22-第-2-组目录与三域路径映射09--17共-9-项)
   - [2.3 第 3 组：Stash 联动与同源安全（`#18` ~ `#22`，共 5 项）](#23-第-3-组stash-联动与同源安全18--22共-5-项)
   - [2.4 第 4 组：网络代理与磁链解析源（`#23` ~ `#35`，共 13 项）](#24-第-4-组网络代理与磁链解析源23--35共-13-项)
   - [2.5 第 5 组：自动后处理与在库打标（`#36` ~ `#45`，共 10 项）](#25-第-5-组自动后处理与在库打标36--45共-10-项)
   - [2.6 第 6 组：JHS 协同与常驻 Worker 开关（`#46` ~ `#58`，共 13 项）](#26-第-6-组jhs-协同与常驻-worker-开关46--58共-13-项)
+  - [2.7 第 7 组：AI 字幕与翻译（#59 ~ #74，共 16 项）](#27-第-7-组ai-字幕与翻译ai_subtitle59--74共-16-项)
 - [三、宿主机编排与底层高级环境变量完整字典](#三宿主机编排与底层高级环境变量完整字典)
   - [3.1 Docker Compose 端口、镜像与宿主机卷目录变量](#31-docker-compose-端口镜像与宿主机卷目录变量)
   - [3.2 安全锁、主密钥与服务运行控制环境变量](#32-安全锁主密钥与服务运行控制环境变量)
@@ -51,40 +52,44 @@ flowchart LR
 
 > [!IMPORTANT]
 > **为什么改了 `.env` 重启容器后网页里的配置没变？**
-> 因为 **Tier 1 (`settings.json`) 优先级高于 Tier 2 (`.env`)**！只要你在网页点击过一次「保存配置并热重载」，全部 73 项 UI 配置即由 `settings.json` 持久化接管。此后修改这 58 项业务参数，请直接在网页「系统设置」面板修改并点击保存即可实时生效。
+> 因为 **Tier 1 (`settings.json`) 优先级高于 Tier 2 (`.env`)**！只要你在网页点击过一次「保存配置并热重载」，全部 74 项 UI 配置即由 `settings.json` 持久化接管。此后修改这 74 项业务参数，请直接在网页「系统设置」面板修改并点击保存即可实时生效。
 
 ### 1.2 `st_mtime_ns` 1 秒无感热重载与跨容器同步
 
 - **`stash-115` 主服务（0~1 秒生效）**：网页点击保存时，`save_settings()` 使用临时文件 + `os.fsync` + `os.replace` 原子替换 `settings.json`，并在当前进程内存**立即（0 延迟）**刷新缓存；其他工作线程调用 `get_config()` 时，最多每隔 `1.0` 秒执行一次极轻量的 `os.stat(path).st_mtime_ns` 纳秒时间戳比对，仅在文件实际变更时重新解析。当 `cd2.grpc_addr` 发生变化时，`cd2_client.get_stub()` 会自动安全关闭旧 gRPC 通道并按新地址透明重建连接。
 - **`stash-workers` 守护容器（3 秒生效）**：独立容器 `stash-workers` 与 `stash-115` 共享挂载同一个 `./data/stash-115:/app/state` 目录。`worker_supervisor.py` 每 **3 秒**读取一次最新合并配置，自动按第 6 组的 4 个 Worker 开关与 `shadow_readonly` 状态动态拉起新子进程或向进程组发送 `SIGTERM` 优雅停止，全程免重启容器。
 
-### 1.3 5 项敏感凭证掩码保护、`清空` 交互与 `STASH_115_MASTER_KEY` 加密
+### 1.3 8 项敏感凭证掩码保护、`清空` 交互与 `STASH_115_MASTER_KEY` 加密
 
-系统中共有 **5 项敏感密钥字段**（`SECRET_FIELDS`）：
+系统中共有 **8 项敏感密钥字段**（`SECRET_FIELDS`）：
 1. `cd2.api_token`（CD2 API Token）
 2. `cd2.password`（CD2 密码）
 3. `stash.api_key`（Stash API Key）
 4. `jhs.password`（JHS 密码）
-5. `sources.firecrawl_api_key`（Firecrawl API Key）
+5. `sources.firecrawl_api_key`
+6. `ai_subtitle.asr_api_key`
+7. `ai_subtitle.llm_api_key`
+8. `ai_subtitle.worker_token`（Firecrawl API Key）
 
 它们的读写安全机制如下：
 - **前端零明文回显**：`GET /api/settings` 永远只返回 `{ "configured": true, "masked": "******" }`，前端密码框旁显示绿色的 **`已配置 ******`**（或 `未配置`）状态徽章。
 - **修改其他设置时免重填密码**：当某项密钥已显示 `已配置 ******` 时，你修改代理或开关后直接点击保存，**密码框保持留空即代表“保留现有密钥不变”**；只有当你在密码框输入了新字符时才会更新密钥；若想彻底删除已存密钥，勾选密码框右侧的 **`清空`** 复选框再点击保存即可。
-- **Fernet 落盘加密与失配保护**：在 `.env` 配置 `STASH_115_MASTER_KEY`（支持标准 44 位 Fernet Key，或任意高强度长口令自动经 SHA-256 派生）后，上述 5 项凭证在 `settings.json` 中全部以 `enc:v1:<Fernet密文>` 存储。若迁移时 `STASH_115_MASTER_KEY` 意外丢失或失配，系统不会崩溃也不会在保存其他设置时覆盖毁掉原有 `enc:v1:` 密文（详见 [防风控与安全全书 C.2](./precautions-and-security.md#c2-stash_115_master_key-fernet-落盘加密迁移必备份死线与密钥失配防损毁机制)）。
+- **Fernet 落盘加密与失配保护**：在 `.env` 配置 `STASH_115_MASTER_KEY`（支持标准 44 位 Fernet Key，或任意高强度长口令自动经 SHA-256 派生）后，上述 8 项凭证在 `settings.json` 中全部以 `enc:v1:<Fernet密文>` 存储。若迁移时 `STASH_115_MASTER_KEY` 意外丢失或失配，系统不会崩溃也不会在保存其他设置时覆盖毁掉原有 `enc:v1:` 密文（详见 [防风控与安全全书 C.2](./precautions-and-security.md#c2-stash_115_master_key-fernet-落盘加密迁移必备份死线与密钥失配防损毁机制)）。
 
-### 1.4 三大免保存连通性/路径自检按钮
+### 1.4 四大免保存连通性/路径自检按钮
 
 系统设置面板内置了 3 个**支持免保存即时测试**（`merge_unsaved_for_test`：直接拿你当前表单里刚填好但还没点保存的值叠加现有密钥进行实测）的自检工具：
 1. **第 1 组「测试 CD2 连接并探测云盘根路径」**（`POST /api/settings/test-cd2`）：测试 gRPC 握手与 Token 鉴权，并以 `scan_depth=1` 安全列出 CD2 顶层 `/` 下的云盘挂载点供下拉点选自动填入 `cd2.cloud_root`。
 2. **第 2 组「路径可达性自检（单点 stat 零目录扫描）」**（`POST /api/settings/test-paths`）：仅用单点 `os.stat` 检查 FUSE 挂载根、离线收件箱监控目录、M3U8 落盘目录（含写权限检查）与 Stash SQLite 只读库（显示当前处于 `sqlite_ro` 高速模式还是 `graphql_fallback` 回退模式），**100% 零目录遍历**。
 3. **第 4 组「网络与关联服务连通性自检」**（`POST /api/settings/test-network`）：一次并发实测 Stash GraphQL 版本号、出站代理 TCP 端口连通性、FlareSolverr `/v1` 状态及（启用时）JHS 看板登录延迟。
+4. **第 7 组「测试 AI 字幕接口连通性」与「获取模型」**（`POST /api/settings/test-ai-subtitle` / `/api/settings/ai-subtitle-models`）：支持免保存实时探测 ASR / LLM / Worker 鉴权与拉取模型列表，并实施 Origin 绑定防止改 URL 误泄已保存 API Key。
 
 ---
 
-## 二、7 组 73 项可视化系统设置逐项完整字典
+## 二、7 组 74 项可视化系统设置逐项完整字典
 
 > [!TIP]
-> 在网页「**任务中心 -> 系统设置**」中，全部 73 项配置标题右侧均配有蓝色的 **`?`** 帮助按钮——点击即可在当前输入框正下方展开内嵌说明卡片（支持边看边填、一键复制示例值、按 `Esc` 仅收起说明卡片而不关闭设置弹窗）。
+> 在网页「**任务中心 -> 系统设置**」中，全部 74 项配置标题右侧均配有蓝色的 **`?`** 帮助按钮——点击即可在当前输入框正下方展开内嵌说明卡片（支持边看边填、一键复制示例值、按 `Esc` 仅收起说明卡片而不关闭设置弹窗）。
 
 ### 2.1 第 1 组：CloudDrive2 连接设置（`#01` ~ `#08`，共 8 项）
 
@@ -355,34 +360,36 @@ flowchart LR
 
 ---
 
+### 2.7 第 7 组：AI 字幕与翻译（`ai_subtitle.*`，#59 ~ #74，共 16 项）
+
+无需额外部署宿主机脚本或本地显卡，在网页端填入 OpenAI 兼容的 ASR + LLM 接口 URL 与 API Key 即可直接驱动详情页「立即翻译此片」与可选自动排期；亦支持切换为自建一体化 GPU Worker。
+
+| 序号 | UI 字段名 | 配置键（`settings.json`） | 默认值 | 说明 |
+| :---: | :--- | :--- | :--- | :--- |
+| #59 | 启用容器内置 AI 字幕执行器 | `ai_subtitle.enabled` | `false` | 开启后由 `stash-115` 容器内置线程接管翻译队列；使用外部宿主机流水线时保持关闭。 |
+| #60 | 翻译引擎接入模式 | `ai_subtitle.mode` | `api` | `api`（纯 API 零显卡直用）或 `worker`（自建一体化 GPU Worker）。 |
+| #61 | ASR 接口 URL | `ai_subtitle.asr_url` | 空 | OpenAI `/v1/audio/transcriptions` 兼容地址（支持仅填 `/v1`、`/v3`、`/v4` 等基础地址）。 |
+| #62 | ASR API Key | `ai_subtitle.asr_api_key` | 空（加密） | Fernet 加密托管；本地免鉴权 Whisper 服务可留空。 |
+| #63 | ASR 模型名 | `ai_subtitle.asr_model` | `whisper-large-v3-turbo` | 推荐支持 `verbose_json` 时间轴分段的 Whisper 模型，支持点击「获取模型」组合下拉选择。 |
+| #64 | LLM 接口 URL | `ai_subtitle.llm_url` | 空 | OpenAI `/v1/chat/completions` 兼容地址（支持仅填基础地址）。 |
+| #65 | LLM API Key | `ai_subtitle.llm_api_key` | 空（加密） | Fernet 加密托管；本地 Ollama 免鉴权可留空。 |
+| #66 | LLM 模型名 | `ai_subtitle.llm_model` | 空 | 支持点击「获取模型」自动拉取站点模型并支持输入过滤与键盘选择。 |
+| #67 | 附加关闭思考参数 | `ai_subtitle.llm_disable_thinking` | `false` | 仅本地 llama.cpp / vLLM 跑 Qwen 思考模型时开启；商业云 API 保持关闭。 |
+| #68 | 自建一体化 Worker 地址 | `ai_subtitle.worker_url` | 空 | `mode=worker` 时必填（如 `http://192.168.1.50:13315`）。 |
+| #69 | Worker 访问令牌（可选） | `ai_subtitle.worker_token` | 空（加密） | Fernet 加密托管；与 Worker 端 `WORKER_API_TOKEN` 一致，未开启可留空。 |
+| #70 | 音频与 API 专用代理 | `ai_subtitle.audio_proxy` | 空 | 仅支持 `http/https/socks5/socks5h`；留空沿用 `network.proxy_url`（均空则直连）。 |
+| #71 | 每日自动翻译上限 | `ai_subtitle.daily_auto_limit` | `0` | `0` 表示仅响应手动「立即翻译此片」；填 `1~200` 开启自动选片翻译。 |
+| #72 | 自动时段开始（小时） | `ai_subtitle.auto_start_hour` | `22` | 24 小时制（0~23，支持 `0` 点与跨夜窗口）。 |
+| #73 | 自动时段结束（小时） | `ai_subtitle.auto_end_hour` | `8` | 24 小时制（0~23）。 |
+| #74 | 译完自动打标 ID | `ai_subtitle.subtitle_tag_id` | 空 | 可选：翻译完成后自动追加的 Stash 标签数字 ID。 |
+
+---
+
 ## 三、宿主机编排与底层高级环境变量完整字典
 
 以下参数**不在网页 UI 渲染输入框**（仅通过宿主机 `.env` 或 `docker-compose.yml` 容器环境变量控制），修改后需执行 `docker compose up -d` 生效。全部参数均已逐行核对 `docker-compose.yml`、`.env.example`、`stash115_config.py`、`stash_115_service.py`、`library_index_build.py` 与 `m3u8_stream.py`。
 
-#### 2.7 第 7 组：AI 字幕与翻译（`ai_subtitle.*`，共 15 项）
-
-无需额外部署宿主机脚本或本地显卡，在网页端填入 OpenAI 兼容的 ASR + LLM 接口 URL 与 API Key 即可直接驱动详情页「立即翻译此片」；亦支持无缝切换为自建一体化 GPU Worker。
-
-| UI 字段名 | 配置键（`settings.json`） | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- |
-| 启用容器内置 AI 字幕执行器 | `ai_subtitle.enabled` | `false` | 开启后由 `stash-115` 容器内置线程接管翻译队列；若使用外部宿主机独立调度器请保持关闭。 |
-| 翻译引擎接入模式 | `ai_subtitle.mode` | `api` | `api`（纯 API 零显卡直用）或 `worker`（对接独立 GPU Worker）。 |
-| ASR 接口 URL | `ai_subtitle.asr_url` | 空 | OpenAI `/v1/audio/transcriptions` 兼容地址（支持仅填 `/v1` 基础地址，如 Groq / OpenAI / 硅基流动 / 本地 Whisper）。 |
-| ASR API Key | `ai_subtitle.asr_api_key` | 空（加密） | Fernet 加密托管；本地免鉴权服务可留空。 |
-| ASR 模型名 | `ai_subtitle.asr_model` | `whisper-large-v3-turbo` | 支持点击「获取模型」从站点自动拉取下拉选择。 |
-| LLM 接口 URL | `ai_subtitle.llm_url` | 空 | OpenAI `/v1/chat/completions` 兼容地址（支持仅填 `/v1` 基础地址，如 DeepSeek / OpenAI / Ollama / OneAPI）。 |
-| LLM API Key | `ai_subtitle.llm_api_key` | 空（加密） | Fernet 加密托管；本地免鉴权服务可留空。 |
-| LLM 模型名 | `ai_subtitle.llm_model` | 空 | 支持点击「获取模型」自动拉取列表并输入过滤选择。 |
-| 附加关闭思考参数 | `ai_subtitle.llm_disable_thinking` | `false` | 仅本地 llama.cpp / vLLM 思考模型勾选；商业云 API 请保持关闭。 |
-| 自建一体化 Worker 地址 | `ai_subtitle.worker_url` | 空 | `mode=worker` 时必填（如 `http://192.168.1.50:13315`）。 |
-| 音频与 API 专用代理 | `ai_subtitle.audio_proxy` | 空 | 留空自动沿用 `network.proxy_url`（均空则直连）。 |
-| 每日自动翻译上限 | `ai_subtitle.daily_auto_limit` | `0` | `0` 表示仅响应手动「立即翻译此片」；填 `1~200` 开启自动翻译。 |
-| 自动时段开始 / 结束 | `ai_subtitle.auto_start_hour` / `auto_end_hour` | `22` / `8` | 24 小时制（0~23），支持跨夜时段。 |
-| 译完自动打标 ID | `ai_subtitle.subtitle_tag_id` | 空 | 可选：翻译完成后自动追加的 Stash 标签数字 ID。 |
-
----
-
-## 3.1 Docker Compose 端口、镜像与宿主机卷目录变量
+### 3.1 Docker Compose 端口、镜像与宿主机卷目录变量
 
 | 环境变量名 | `.env.example` / Compose 默认值 | 作用范围与详细说明 |
 | :--- | :--- | :--- |

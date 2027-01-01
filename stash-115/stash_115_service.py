@@ -11,6 +11,7 @@ import concurrent.futures
 import hashlib
 import io
 import itertools
+import datetime
 import json
 import os
 import queue
@@ -617,15 +618,19 @@ def test_paths():
 def fetch_ai_subtitle_models_route():
     payload = request.get_json(silent=True) or {}
     target = str(payload.get("target") or "llm").strip().lower() if isinstance(payload, dict) else "llm"
+    persisted = stash115_config.get_config()
     cfg = stash115_config.merge_unsaved_for_test(payload if isinstance(payload, dict) else None)
-    return jsonify(subtitle_runner.fetch_ai_subtitle_models(cfg, target))
+    withheld = subtitle_runner.apply_origin_pinning(persisted, cfg, payload if isinstance(payload, dict) else None)
+    return jsonify(subtitle_runner.fetch_ai_subtitle_models(cfg, target, withheld_keys=withheld))
 
 
 @app.post("/api/settings/test-ai-subtitle")
 def test_ai_subtitle():
     payload = request.get_json(silent=True) or {}
+    persisted = stash115_config.get_config()
     cfg = stash115_config.merge_unsaved_for_test(payload if isinstance(payload, dict) else None)
-    return jsonify(subtitle_runner.test_ai_subtitle_connection(cfg))
+    withheld = subtitle_runner.apply_origin_pinning(persisted, cfg, payload if isinstance(payload, dict) else None)
+    return jsonify(subtitle_runner.test_ai_subtitle_connection(cfg, withheld_keys=withheld))
 
 
 @app.post("/api/settings/test-network")
@@ -3227,6 +3232,12 @@ def _subtitle_now_str():
 
 
 def _subtitle_daily_limit():
+    ai = (stash115_config.get_config().get("ai_subtitle") or {})
+    if ai.get("enabled"):
+        try:
+            return max(0, int(ai.get("daily_auto_limit") or 0))
+        except (TypeError, ValueError):
+            return 0
     try:
         return max(1, int(os.environ.get("SUBTITLE_DAILY_AUTO_LIMIT", "20")))
     except ValueError:
@@ -3297,8 +3308,23 @@ def scene_subtitle_translate(scene_id):
     now = _subtitle_now_str()
     conn = _subtitle_jobs_conn()
     try:
-        row = conn.execute("SELECT status FROM subtitle_jobs WHERE scene_id=?", (sid,)).fetchone()
+        row = conn.execute("SELECT status, updated_at FROM subtitle_jobs WHERE scene_id=?", (sid,)).fetchone()
+        is_actively_running = False
         if row and row["status"] in ("extracting", "translating"):
+            ai_enabled = bool((stash115_config.get_config().get("ai_subtitle") or {}).get("enabled"))
+            if ai_enabled:
+                is_actively_running = (subtitle_runner.get_active_scene_id() == sid)
+            else:
+                # External host worker: treat as stale if forced or untouched > 45 min
+                is_actively_running = not force
+                try:
+                    upd_dt = datetime.datetime.fromisoformat(str(row["updated_at"] or ""))
+                    now_dt = datetime.datetime.now(upd_dt.tzinfo)
+                    if (now_dt - upd_dt).total_seconds() > 2700:
+                        is_actively_running = False
+                except Exception:
+                    pass
+        if is_actively_running:
             conn.execute(
                 "UPDATE subtitle_jobs SET priority=100, manual=1, updated_at=? WHERE scene_id=?",
                 (now, sid),
@@ -4014,57 +4040,149 @@ def recover_jobs():
 
 
 def _builtin_resolve_playback(scene_id: str, category: str):
-    cfg = stash115_config.get_config()
-    api_key = str((cfg.get("stash") or {}).get("api_key") or "").strip()
-    headers = {"ApiKey": api_key} if api_key else {}
-    ep = "western-playback" if category == "western" else "missav-playback"
-    port = int(os.environ.get("STASH_115_BIND_PORT", "13313"))
-    r = requests.get(f"http://127.0.0.1:{port}/api/scenes/{scene_id}/{ep}", headers=headers, timeout=90)
-    if r.status_code != 200:
-        return None, "", {}
-    d = r.json()
-    pb = d.get("playback") or {}
-    if not d.get("ok"):
-        return None, "", {}
+    """Resolve playable HLS stream directly in-process (zero HTTP loopback, zero Cookie/ApiKey 401)."""
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
     if category == "western":
-        hls = pb.get("hls_url") or ""
-        if not hls:
+        try:
+            pb = western_playback_for_scene(scene_id)
+        except Exception as e:
+            app.logger.warning("builtin western playback resolve scene=%s warn: %s", scene_id, e)
             return None, "", {}
-        return hls, str(pb.get("source") or "western"), {
-            "Referer": pb.get("referer") or pb.get("embed_url") or "",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
-        }
-    hls = pb.get("manifest_url") or ""
-    if not hls:
+        for src in (pb.get("sources") or []):
+            if not isinstance(src, dict):
+                continue
+            if str(src.get("kind") or "").lower() == "hls" and src.get("url"):
+                hdrs = {"User-Agent": ua}
+                ref = str(src.get("page_url") or src.get("referer") or "").strip()
+                if ref:
+                    hdrs["Referer"] = ref
+                return str(src["url"]), str(src.get("key") or "western"), hdrs
         return None, "", {}
-    return hls, "missav", {
-        "Referer": "https://missav.live/",
-        "Origin": "https://missav.live",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
-    }
+
+    # Japanese: try MissAV (MissavPlayback dataclass or dict), fallback to 123av HLS via m3u8_stream_mod
+    try:
+        pb = missav_playback_for_scene(scene_id)
+        m_url = str(
+            getattr(pb, "master_url", None)
+            or (pb.get("manifest_url") if isinstance(pb, dict) else "")
+            or ""
+        ).strip()
+        if m_url:
+            page_url = str(
+                getattr(pb, "page_url", None)
+                or (pb.get("page_url") if isinstance(pb, dict) else "")
+                or ""
+            ).strip()
+            hdrs = {"User-Agent": ua}
+            if page_url:
+                sp = urllib.parse.urlsplit(page_url)
+                if sp.scheme and sp.netloc:
+                    origin = f"{sp.scheme}://{sp.netloc}"
+                    hdrs["Origin"] = origin
+                    hdrs["Referer"] = origin + "/"
+            return m_url, "missav", hdrs
+    except Exception as e:
+        app.logger.debug("builtin missav playback resolve scene=%s skipped: %s", scene_id, e)
+
+    try:
+        pb123 = resolve_av123_playback(scene_id)
+        proxy_url = subtitle_runner._effective_proxy(stash115_config.get_config())
+        for ep in (pb123.get("episodes") or []):
+            if not isinstance(ep, dict):
+                continue
+            ep_url = str(ep.get("url") or "").strip()
+            if not ep_url:
+                continue
+            if ".m3u8" in ep_url.lower():
+                ref = str(pb123.get("source_url") or "").strip()
+                hdrs = {"User-Agent": ua}
+                if ref:
+                    hdrs["Referer"] = ref
+                return ep_url, "123av", hdrs
+            try:
+                resolved = m3u8_stream_mod.resolve_stream(ep_url, proxy=proxy_url or None, timeout=35)
+                s_url = str((resolved or {}).get("stream_url") or "").strip()
+                if s_url:
+                    return s_url, "123av", {
+                        "User-Agent": ua,
+                        "Referer": str((resolved or {}).get("embed_url") or ep_url),
+                    }
+            except Exception as inner_e:
+                app.logger.debug("builtin 123av episode stream resolve warn: %s", inner_e)
+    except Exception as e:
+        app.logger.debug("builtin 123av playback resolve scene=%s skipped: %s", scene_id, e)
+
+    return None, "", {}
+
+
+def _builtin_pick_auto_scene(existing_ids: set[str]):
+    """Zero-scan auto scene picker for built-in daily subtitle schedule (SQLite RO -> GraphQL fallback)."""
+    cfg = stash115_config.get_config()
+    sqlite_ro = str((cfg.get("stash") or {}).get("sqlite_ro_path") or "").strip()
+    if sqlite_ro and os.path.isfile(sqlite_ro):
+        try:
+            sc = sqlite3.connect(f"file:{sqlite_ro}?mode=ro", uri=True, timeout=10.0)
+            try:
+                # Tier 1: Western (stashdb) newest first
+                cur = sc.execute(
+                    """SELECT DISTINCT s.id FROM scenes s
+                       JOIN scene_stash_ids ssi ON ssi.scene_id = s.id AND lower(ssi.endpoint) LIKE '%stashdb%'
+                       ORDER BY COALESCE(NULLIF(s.date, ''), '0000-00-00') DESC, s.id DESC LIMIT 2000"""
+                )
+                for (sid_int,) in cur:
+                    sid = str(sid_int)
+                    if sid not in existing_ids:
+                        return sid, "western"
+                # Tier 2: Non-stashdb (Japanese) newest first
+                cur = sc.execute(
+                    """SELECT DISTINCT s.id FROM scenes s
+                       WHERE NOT EXISTS (SELECT 1 FROM scene_stash_ids ssi WHERE ssi.scene_id = s.id AND lower(ssi.endpoint) LIKE '%stashdb%')
+                       ORDER BY COALESCE(NULLIF(s.date, ''), '0000-00-00') DESC, s.id DESC LIMIT 2000"""
+                )
+                for (sid_int,) in cur:
+                    sid = str(sid_int)
+                    if sid not in existing_ids:
+                        return sid, "japanese"
+            finally:
+                sc.close()
+        except Exception as e:
+            app.logger.debug("builtin auto scene picker sqlite fallback: %s", e)
+
+    # GraphQL fallback: prefer Western (stashdb) first, then Japanese fallback
+    try:
+        data = stash_query(
+            """query { findScenes(filter: { per_page: 250, sort: "date", direction: DESC }) {
+                   scenes { id stash_ids { endpoint } }
+               } }"""
+        )
+        jp_fallback = None
+        for sc in ((data.get("findScenes") or {}).get("scenes") or []):
+            sid = str(sc.get("id") or "")
+            if not sid or sid in existing_ids:
+                continue
+            is_w = any("stashdb" in str(x.get("endpoint") or "").lower() for x in (sc.get("stash_ids") or []))
+            if is_w:
+                return sid, "western"
+            if jp_fallback is None:
+                jp_fallback = (sid, "japanese")
+        if jp_fallback is not None:
+            return jp_fallback
+    except Exception as e:
+        app.logger.debug("builtin auto scene picker graphql warn: %s", e)
+    return None
 
 
 def _builtin_tag_scene(scene_id: str, tag_id: str):
-    cfg = stash115_config.get_config()
-    client = stash_client_mod.StashClient(
-        endpoint=cfg["stash"]["graphql_url"],
-        api_key=cfg["stash"].get("api_key") or "",
-    )
-    data = client.request("query($id: ID!) { findScene(id: $id) { tags { id } } }", {"id": str(scene_id)}, timeout=15)
+    data = stash_query("query($id: ID!) { findScene(id: $id) { tags { id } } }", {"id": str(scene_id)})
     existing = [str(t["id"]) for t in ((data.get("findScene") or {}).get("tags") or []) if t.get("id")]
     if str(tag_id) not in existing:
         existing.append(str(tag_id))
-        client.request("mutation($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }", {"input": {"id": str(scene_id), "tag_ids": existing}}, timeout=15)
+        stash_query("mutation($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }", {"input": {"id": str(scene_id), "tag_ids": existing}})
 
 
 def _builtin_scene_title(scene_id: str) -> str:
     try:
-        cfg = stash115_config.get_config()
-        client = stash_client_mod.StashClient(
-            endpoint=cfg["stash"]["graphql_url"],
-            api_key=cfg["stash"].get("api_key") or "",
-        )
-        data = client.request("query($id: ID!) { findScene(id: $id) { title code } }", {"id": str(scene_id)}, timeout=10)
+        data = stash_query("query($id: ID!) { findScene(id: $id) { title code } }", {"id": str(scene_id)})
         sc = data.get("findScene") or {}
         return str(sc.get("title") or sc.get("code") or scene_id)
     except Exception:
@@ -4078,6 +4196,7 @@ def _run_builtin_ai_subtitle_worker():
         resolve_playback_fn=_builtin_resolve_playback,
         tag_scene_fn=_builtin_tag_scene,
         scene_title_fn=_builtin_scene_title,
+        pick_auto_scene_fn=_builtin_pick_auto_scene,
         logger=app.logger,
     )
 

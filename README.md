@@ -1,6 +1,6 @@
 # new-stash：Stash + CloudDrive2 (115) 同源网关、在线播放与可视化任务中心
 
-零硬编码、零 FUSE 冷启动依赖、开箱即用的 **Stash** 全功能扩展技术栈：通过内置纯标准 Nginx 同源单网关（`stash-gateway`），将 **Stash** 影视元数据资料库与 **stash-115**（双阶段 115 网盘磁力离线队列、123av / MissAV / 欧美三源同源内联播放器、M3U8 无损转封装下载、在库绿标防重、分类快捷看板与多标签交集搜索、可选 JHS 五态协同及 **7 组 73 项 1 秒热重载系统设置**）无缝融合在同一端口与同一登录会话之下。
+零硬编码、零 FUSE 冷启动依赖、开箱即用的 **Stash** 全功能扩展技术栈：通过内置纯标准 Nginx 同源单网关（`stash-gateway`），将 **Stash** 影视元数据资料库与 **stash-115**（双阶段 115 网盘磁力离线队列、123av / MissAV / 欧美三源同源内联播放器、M3U8 无损转封装下载、在库绿标防重、分类快捷看板与多标签交集搜索、可选 JHS 五态协同及 **7 组 74 项 1 秒热重载系统设置**）无缝融合在同一端口与同一登录会话之下。
 
 ---
 
@@ -28,7 +28,7 @@ docker compose pull && docker compose up -d
 | 专题分册 | 核心内容速览 | 推荐阅读时机 |
 | :--- | :--- | :--- |
 | 🚨 **[《注意事项、115 防风控死线与安全加固全书》](docs/precautions-and-security.md)** | 完整收录 **A/B/C/D 四大维度 28 条红线**（115 零扫盘原理、常见 401/403/`127.0.0.1` 误区、MissAV 动态扩展铁律、主密钥加密与公网暴露四重防线、WAL 备份铁律） | **首次部署必读** / 迁移与公网暴露前 |
-| ⚙️ **[《7 组 73 项可视化系统设置与环境变量逐项字典》](docs/configuration-reference.md)** | 三层配置中心（`settings.json > .env > 默认值`）机制、**全部 73 项 UI 配置逐项填法字典**、宿主机编排与底层高级环境变量全表 | 调整系统设置 / 跨机对接 / 高级调优 |
+| ⚙️ **[《7 组 74 项可视化系统设置与环境变量逐项字典》](docs/configuration-reference.md)** | 三层配置中心（`settings.json > .env > 默认值`）机制、**全部 74 项 UI 配置逐项填法字典**、宿主机编排与底层高级环境变量全表 | 调整系统设置 / 跨机对接 / 高级调优 |
 | 📖 **[《全功能操作详解、后处理协议与内置 CLI 工具手册》](docs/user-guide-and-cli.md)** | 三主题双栏工作台、**底部居中三态灵动操作岛**、详情页统一工具栏、**MissAV 浏览器扩展图文级安装与换域名重载指南**、4 大常驻 Worker、**5 个内置 CLI 工具实战命令**、`command_hook` 与 `webhook` JSON 协议 | 日常深度使用 / 存量 STRM 对账打标 / 对接自动刮削 |
 | 🚀 **[《多场景部署拓扑、HTTPS 反代模板、备份迁移与故障排查 FAQ》](docs/deployment-and-troubleshooting.md)** | 同机 CD2 / **内置 `clouddrive2` 容器初始化** / 跨机 NAS 三大拓扑、**Nginx / Caddy / 群晖 / Lucky / Cloudflare Tunnel** 模板、停机备份迁移 SOP、**16+ 症状排障 FAQ** | 容器编排部署 / 配 HTTPS 反代 / 遇报错速查 |
 | 🎬 **[《AI 自动中文字幕流水线与详情页插队翻译指南》](subtitle-pipeline/README.md)** | **网页端第 7 组「AI 字幕与翻译」填 URL + API Key 零显卡直用（支持一键拉取模型列表与连通性测试）**，亦兼容独立 GPU Whisper + LLM 与详情页「立即翻译此片」插队翻译 | 需要为在线/网盘库自动生成中文字幕时 |
@@ -101,9 +101,9 @@ flowchart LR
   - **分区分类快捷看板**：`/scenes` 顶部动态生成 `全部 / 欧美 / 有码 / 无码 / FC2 / 收藏影片` 与跨实体分隔的 `收藏演员` 胶囊栏（零硬编码 Tag ID）；
   - **详情页统一媒体操作工具栏（`#stash-115-scene-actionbar`）**：彻底解放 `<h1>` 影片主标题，在标题下方统一编排 `[转存到 115]`、`[在线播放 / 欧美在线]`、JHS 五态分段胶囊与 `[# 多选标签]` 无缝扩展抽屉（按 `INCLUDES_ALL` 交集搜索）；
   - **顶部「隐私」防窥开关**与**详情页操作后自动回退恢复 `scrollY` 滚动位置**。
-- **⚙️ 双栏侧边导航工作台（App Workbench Shell）、7 组 73 项渐进式设置与 1 秒热重载**：
+- **⚙️ 双栏侧边导航工作台（App Workbench Shell）、7 组 74 项渐进式设置与 1 秒热重载**：
   - 顶部导航栏提供「**任务中心** + **⚙ 设置直达**」双入口（`Settings -> Plugins` 亦内置快捷卡片）：左侧磨砂侧边栏分区承载 **任务总览**（4 张等宽数字 KPI 指标卡、磁链索引流光进度舱、四层稳定排序任务流、创建+更新双时间戳、`⚡ 快车道` 与筛选条件摘要、一键清理已取消/失败记录及 **`查看队列 / 选片`** 直达弹窗按钮）与 **7 个清爽独立设置子页面**（未保存修改分组亮起琥珀圆点 `●`）；
-  - 支持顶部 **`/` 或 `Ctrl/Cmd + K` 跨组即时搜索**、**7 组智能条件联动折叠**（零 DOM 卸载、73 项序列化与 `'******'` 密钥掩码 100% 零丢数）、**17 个胶囊 Toggle Switch 拨动开关卡片行**、全部 73 项平级 `?` 四段式帮助气泡（支持一键复制多场景示例与 `Esc` 分层关闭）、4 个免保存即时自检按钮、底部常驻毛玻璃脏状态保存栏及 `STASH_115_MASTER_KEY` Fernet 落盘加密。
+  - 支持顶部 **`/` 或 `Ctrl/Cmd + K` 跨组即时搜索**、**7 组智能条件联动折叠**（零 DOM 卸载、74 项序列化与 `'******'` 密钥掩码 100% 零丢数）、**19 个胶囊 Toggle Switch 拨动开关卡片行**、全部 74 项平级 `?` 四段式帮助气泡（支持一键复制多场景示例与 `Esc` 分层关闭）、4 个免保存即时自检按钮、底部常驻毛玻璃脏状态保存栏及 `STASH_115_MASTER_KEY` Fernet 落盘加密。
 - **🤖 4 大常驻后台守护进程（`stash-workers`）与增强版 JavDB 刮削器**：
   - 独立 `workers` Profile 容器每 3 秒热同步网页开关，托管 `123av 增量追新爬虫`、`演员日文名/高清头像补全`、`STRM 在库打标器` 与 `JHS 增量同步`；随附 `config/scrapers/community/javdb/javdb.yml` 多分支正则番号清洗刮削器（自动剥离 `CD1`/`DISC2`/`1080p` 并归一化 `DDT246 -> DDT-246`）。
 
@@ -198,13 +198,13 @@ docker compose ps
 | **5** | 测试 CD2 报错，或填错各地址前后缀 | `CD2 gRPC 地址` **禁加 `http://`**；`CD2 API Token` **禁加 `Bearer `**；`FlareSolverr` 末尾**必带 `/v1`**；`Stash GraphQL` 末尾**必带 `/graphql`**；`出站代理` 开头**必带 `http://`**。 |
 | **6** | 转存成功但**卡片不自动亮绿标**，或**勾选了常驻 Worker 没反应** | ① 第 3 组漏填 **`Stash API Key`**；② 宿主机未启用 `COMPOSE_PROFILES=workers`（无 `stash-workers` 容器消费开关）。 |
 | **7** | **MissAV 装了扩展仍报直连失败**，或切 HTTPS 域名后失效 | 误从 GitHub 源码解压了静态模板包，或换域名后未更新！必须从**当前实际访问的 Stash 网址**打开 `/stash-115-api/av123/missav-direct-extension.zip` 重新下载覆盖并在 `chrome://extensions/` 刷新。 |
-| **8** | **改了宿主机 `.env` 重启容器后配置没变** | 网页点过保存后 **`settings.json` 优先级高于 `.env`**！修改 58 项业务参数请直接在网页「系统设置」修改保存（1 秒热生效免重启）。 |
+| **8** | **改了宿主机 `.env` 重启容器后配置没变** | 网页点过保存后 **`settings.json` 优先级高于 `.env`**！修改 74 项业务参数请直接在网页「系统设置」修改保存（1 秒热生效免重启）。 |
 
 👉 更多 16+ 排障条目详见 [《多拓扑部署与故障排查 FAQ》第四章](docs/deployment-and-troubleshooting.md#四按症状速查16-高频问题故障排查-faq)。
 
 ---
 
-## ⚙️ 7 组 73 项系统设置概览与三层配置优先级
+## ⚙️ 7 组 74 项系统设置概览与三层配置优先级
 
 配置中心严格遵循 **`Tier 1: 网页持久化 settings.json (0600 权限) > Tier 2: 宿主机 .env 环境变量 > Tier 3: 容器安全默认值`** 覆盖法则：
 
@@ -216,8 +216,9 @@ docker compose ps
 | **4. 网络代理与磁链解析源** | **13 项** | 统一出站 `proxy_url`、`flaresolverr_url`、欧美/MissAV/M3U8 开关与超时、Sukebei/U9A9 开关与站点地址、`firecrawl_api_key`、磁链解析 Worker 与预取开关/批次 | 内置一键网络与关联服务连通性自检；支持随时 1 秒热暂停/断点恢复磁链解析与预取。 |
 | **5. 自动后处理与在库打标** | **10 项** | 后处理开关、驱动（`none` / `command_hook` / `webhook`）、冷却与轮询秒数、去广告/规范化/刮削 3 条命令模板、Webhook URL、自动打在库绿标开关与标签名 | 3 条容器命令模板默认前后端双重只读锁定（`STASH_115_ALLOW_UI_CMD_EDIT=false`），严防 Web 端 RCE。 |
 | **6. JHS 协同与常驻 Worker** | **13 项** | JHS 开关、主备 URL、TLS SNI 主机名、账号密码、4 个 `stash-workers` 守护进程开关、筛选二次确认阈值与单批最大硬上限、`shadow_readonly` 影子只读演练锁 | 前后端双重拦截空筛选/超上限批量误触；开启 `shadow_readonly`（或宿主机硬锁 `STASH_115_SHADOW_MODE=true`）一键冻结全部外部写副作用。 |
+| **7. AI 字幕与翻译** | **16 项** | 内置执行器开关、接入模式（`api` / `worker`）、ASR/LLM 接口 URL、API Key 与模型选择器、关闭思考参数、Worker 地址与令牌、专用代理、每日自动上限与时段、自动打标 ID | 一键拉取 `/models` 智能排序组合下拉、Origin 绑定防密钥外泄连通性自检、22MB 音频自动分段拼接与无黑框字幕挂载。 |
 
-👉 全部 **58 项 UI 配置 + 30+ 底层环境变量** 的逐项默认值与填法字典见 [《配置与环境变量字典》](docs/configuration-reference.md)。
+👉 全部 **74 项 UI 配置 + 30+ 底层环境变量** 的逐项默认值与填法字典见 [《配置与环境变量字典》](docs/configuration-reference.md)。
 
 ---
 
@@ -273,7 +274,7 @@ new-stash/
 ├── docker-compose.yml                     # 统一容器编排（含可选 workers / flaresolverr / clouddrive2 profiles）
 ├── docs/                                  # 四大深度专题手册
 │   ├── precautions-and-security.md        # 分册 1：28 条防风控死线、初始化避坑与安全加固全书
-│   ├── configuration-reference.md         # 分册 2：7 组 73 项系统设置与底层环境变量逐项字典
+│   ├── configuration-reference.md         # 分册 2：7 组 74 项系统设置与底层环境变量逐项字典
 │   ├── user-guide-and-cli.md              # 分册 3：全功能操作、MissAV 动态扩展、5 大 CLI 与后处理协议
 │   └── deployment-and-troubleshooting.md  # 分册 4：3 大部署拓扑、HTTPS 反代模板、备份迁移与排障 FAQ
 ├── data/
@@ -281,13 +282,13 @@ new-stash/
 ├── gateway/
 │   └── nginx.conf                         # 纯标准 Nginx 同源单网关路由与 CSP frame-src 修补配置
 ├── config/
-│   ├── custom.js                          # Stash 前端全量增强脚本（三主题双栏工作台、底部三态灵动操作岛、详情页统一工具栏、语义磁链弹窗与 58 项设置）
+│   ├── custom.js                          # Stash 前端全量增强脚本（三主题双栏工作台、底部三态灵动操作岛、详情页统一工具栏、语义磁链弹窗与 74 项设置）
 │   ├── plugins/stash-115/stash-115.yml    # Stash 插件声明清单
 │   └── scrapers/community/javdb/javdb.yml # 增强版多分支番号清洗 JavDB 刮削器
 └── stash-115/
     ├── Dockerfile                         # Python 3.12 + ffmpeg 运行时镜像构建文件
     ├── requirements.txt                   # Python 依赖清单
-    ├── stash115_config.py                 # 三层 1 秒热重载配置中心与 Fernet 落盘加密引擎
+    ├── stash115_config.py / subtitle_runner.py                 # 三层 1 秒热重载配置中心与 Fernet 落盘加密引擎
     ├── stash_115_service.py               # 核心双阶段队列 API、同源播放器、动态扩展签发与后处理服务
     ├── worker_supervisor.py               # stash-workers 容器常驻子进程 3 秒热同步守护管理器
     ├── library_index_build.py             # [CLI] 从纯文本 .strm 路径列表离线构建在库索引（零网盘扫描）

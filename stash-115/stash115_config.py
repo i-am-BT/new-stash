@@ -44,6 +44,7 @@ SECRET_FIELDS: tuple[tuple[str, str], ...] = (
     ("sources", "firecrawl_api_key"),
     ("ai_subtitle", "asr_api_key"),
     ("ai_subtitle", "llm_api_key"),
+    ("ai_subtitle", "worker_token"),
 )
 POSTPROCESS_CMD_KEYS: tuple[str, ...] = (
     "cleanup_cmd",
@@ -314,21 +315,22 @@ def standard_defaults() -> dict[str, Any]:
             "performer_enrich_enabled": False,
         },
         "ai_subtitle": {
-            "enabled": _env_bool("AI_SUBTITLE_ENABLED", False),
-            "mode": os.environ.get("AI_SUBTITLE_MODE", "api").strip().lower() or "api",
-            "asr_url": os.environ.get("AI_SUBTITLE_ASR_URL", "").strip(),
-            "asr_api_key": os.environ.get("AI_SUBTITLE_ASR_API_KEY", "").strip(),
-            "asr_model": os.environ.get("AI_SUBTITLE_ASR_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo",
-            "llm_url": os.environ.get("AI_SUBTITLE_LLM_URL", "").strip(),
-            "llm_api_key": os.environ.get("AI_SUBTITLE_LLM_API_KEY", "").strip(),
-            "llm_model": os.environ.get("AI_SUBTITLE_LLM_MODEL", "").strip(),
-            "llm_disable_thinking": _env_bool("AI_SUBTITLE_LLM_DISABLE_THINKING", False),
-            "worker_url": os.environ.get("AI_SUBTITLE_WORKER_URL", "").strip(),
-            "audio_proxy": os.environ.get("AI_SUBTITLE_AUDIO_PROXY", "").strip(),
-            "daily_auto_limit": _env_int("AI_SUBTITLE_DAILY_AUTO_LIMIT", 0, minimum=0),
-            "auto_start_hour": _env_int("AI_SUBTITLE_AUTO_START_HOUR", 22, minimum=0),
-            "auto_end_hour": _env_int("AI_SUBTITLE_AUTO_END_HOUR", 8, minimum=0),
-            "subtitle_tag_id": os.environ.get("AI_SUBTITLE_TAG_ID", "").strip(),
+            "enabled": False,
+            "mode": "api",
+            "asr_url": "",
+            "asr_api_key": "",
+            "asr_model": "whisper-large-v3-turbo",
+            "llm_url": "",
+            "llm_api_key": "",
+            "llm_model": "",
+            "llm_disable_thinking": False,
+            "worker_url": "",
+            "worker_token": "",
+            "audio_proxy": "",
+            "daily_auto_limit": 0,
+            "auto_start_hour": 22,
+            "auto_end_hour": 8,
+            "subtitle_tag_id": "",
         },
     }
 
@@ -534,6 +536,32 @@ def env_defaults() -> dict[str, Any]:
     cfg["workers"]["japanese_crawl_enabled"] = _env_bool("WORKER_JAPANESE_CRAWL_ENABLED", False)
     cfg["workers"]["performer_enrich_enabled"] = _env_bool("WORKER_PERFORMER_ENRICH_ENABLED", False)
 
+    # 7. AI Subtitle
+    cfg["ai_subtitle"]["enabled"] = _env_bool("AI_SUBTITLE_ENABLED", cfg["ai_subtitle"]["enabled"])
+    if os.environ.get("AI_SUBTITLE_MODE", "").strip().lower() in {"api", "worker"}:
+        cfg["ai_subtitle"]["mode"] = os.environ["AI_SUBTITLE_MODE"].strip().lower()
+    for env_k, cfg_k in (
+        ("AI_SUBTITLE_ASR_URL", "asr_url"),
+        ("AI_SUBTITLE_ASR_API_KEY", "asr_api_key"),
+        ("AI_SUBTITLE_ASR_MODEL", "asr_model"),
+        ("AI_SUBTITLE_LLM_URL", "llm_url"),
+        ("AI_SUBTITLE_LLM_API_KEY", "llm_api_key"),
+        ("AI_SUBTITLE_LLM_MODEL", "llm_model"),
+        ("AI_SUBTITLE_WORKER_URL", "worker_url"),
+        ("AI_SUBTITLE_WORKER_TOKEN", "worker_token"),
+        ("AI_SUBTITLE_AUDIO_PROXY", "audio_proxy"),
+        ("AI_SUBTITLE_TAG_ID", "subtitle_tag_id"),
+    ):
+        val_env = os.environ.get(env_k, "").strip()
+        if val_env:
+            cfg["ai_subtitle"][cfg_k] = val_env
+    cfg["ai_subtitle"]["llm_disable_thinking"] = _env_bool(
+        "AI_SUBTITLE_LLM_DISABLE_THINKING", cfg["ai_subtitle"]["llm_disable_thinking"]
+    )
+    cfg["ai_subtitle"]["daily_auto_limit"] = _env_int("AI_SUBTITLE_DAILY_AUTO_LIMIT", cfg["ai_subtitle"]["daily_auto_limit"], 0)
+    cfg["ai_subtitle"]["auto_start_hour"] = _env_int("AI_SUBTITLE_AUTO_START_HOUR", cfg["ai_subtitle"]["auto_start_hour"], 0)
+    cfg["ai_subtitle"]["auto_end_hour"] = _env_int("AI_SUBTITLE_AUTO_END_HOUR", cfg["ai_subtitle"]["auto_end_hour"], 0)
+
     return cfg
 
 
@@ -691,7 +719,12 @@ def _normalize_config(cfg: dict[str, Any]) -> dict[str, Any]:
     ai["llm_model"] = str(ai.get("llm_model") or "").strip()
     ai["llm_disable_thinking"] = bool(ai.get("llm_disable_thinking", False))
     ai["worker_url"] = sanitize_http_url(ai.get("worker_url") or "").rstrip("/")
-    ai["audio_proxy"] = str(ai.get("audio_proxy") or "").strip()
+    raw_ap = str(ai.get("audio_proxy") or "").strip()
+    if raw_ap and re.match(r"^(?:https?|socks5h?)://\S+$", raw_ap, re.IGNORECASE) and not re.search(r"[\r\n\t\s]", raw_ap):
+        ai["audio_proxy"] = raw_ap
+    else:
+        ai["audio_proxy"] = ""
+    ai["worker_token"] = str(ai.get("worker_token") or "").strip()
     try:
         ai["daily_auto_limit"] = max(0, min(200, int(ai.get("daily_auto_limit") or 0)))
     except (TypeError, ValueError):

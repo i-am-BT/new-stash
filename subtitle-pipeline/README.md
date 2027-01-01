@@ -50,4 +50,5 @@
 | `WHISPER_DEVICE` / `WHISPER_COMPUTE_TYPE` | `cuda` / `int8` | 推理设备与量化精度 |
 | `LLM_URL` / `LLM_MODEL` / `LLM_API_KEY` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI 兼容翻译模型接口、模型名与可选 API Key |
 | `LLM_DISABLE_THINKING` | `false` | 仅本地 llama.cpp / vLLM 跑 Qwen 思考模型时设为 `true`（云端 API 保持 `false`） |
-| `LISTEN_HOST` / `LISTEN_PORT` | `0.0.0.0` / `13315` | Worker 监听地址与端口 |
+| `LISTEN_HOST` / `LISTEN_PORT` | `0.0.0.0` / `13315` | Worker 监听地址与端口（未设 Token 时建议仅绑内网或配合防火墙） |
+| `WORKER_API_TOKEN` | 空（不鉴权） | 可选：设置后要求 `Authorization: Bearer <Token>`，与网页端第 7 组「Worker 访问令牌」一致 |
