@@ -1,4 +1,23 @@
-# AI 自动中文字幕流水线（可选模块）
+# AI 自动中文字幕流水线（内置 Web UI 零显卡直用 + 可选本地 GPU 模式）
+
+## 🚀 方式一：直接在 Stash 网页端配置（推荐 · 零显卡 / 零额外脚本）
+
+`stash-115` 镜像已内置轻量 AI 字幕执行器，拉起容器后**无需部署任何宿主机脚本或本地显卡**：
+
+1. 打开 Stash 顶部 **「任务中心 / 工作台」→ 左侧「系统设置 · 7 组」→「AI 字幕与翻译」**；
+2. 模式选择 **「纯 API 模式」**，填入任意 OpenAI 兼容接口地址与 API Key（密钥自动 Fernet 加密存储）：
+   - **ASR 语音识别（`/v1/audio/transcriptions`）**：支持填入基础 `/v1` 地址（如 Groq `https://api.groq.com/openai/v1`、OpenAI `https://api.openai.com/v1`、硅基流动、本地 Faster-Whisper-Server / Speaches）；音频超过 22MB 自动按 18 分钟分段无缝拼接；
+   - **LLM 字幕翻译（`/v1/chat/completions`）**：支持填入基础 `/v1` 地址（如 DeepSeek `https://api.deepseek.com/v1`、OpenAI、硅基流动、OneAPI、本地 Ollama `http://host.docker.internal:11434/v1`）；
+3. 点击模型名右侧 **「获取模型」** 自动拉取站点可用模型并从组合下拉框中选择；
+4. 点击 **「🧪 测试 AI 字幕接口连通性」** 验证鉴权与模型响应无误后，勾选 **「启用容器内置 AI 字幕执行器」** 并保存（1 秒热生效）；
+5. 回到任意影片详情页点击 **「立即翻译此片」**，译完自动挂载无黑框白字描边中文字幕。
+
+> 若已有独立 GPU 服务器运行下方 `worker/server.py`，也可将模式切换为 **「自建一体化 Worker 模式」**，只需填写单个 `Worker 地址`（如 `http://192.168.1.50:13315`）。
+
+---
+
+## 🖥️ 方式二：独立部署宿主机调度 + 本地 GPU Worker（高级可选）
+
 
 本目录提供与 `stash-115` 详情页「立即翻译此片」按钮及内联播放器无缝对接的离线/在线 AI 中文字幕流水线。
 
@@ -29,5 +48,6 @@
 | :--- | :--- | :--- |
 | `WHISPER_MODEL_DIR` | `./models/faster-whisper-large-v3-turbo` | CTranslate2 格式 Whisper 模型目录 |
 | `WHISPER_DEVICE` / `WHISPER_COMPUTE_TYPE` | `cuda` / `int8` | 推理设备与量化精度 |
-| `LLM_URL` / `LLM_MODEL` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI 兼容翻译模型接口与模型名 |
+| `LLM_URL` / `LLM_MODEL` / `LLM_API_KEY` | `http://127.0.0.1:11434/v1/chat/completions` | OpenAI 兼容翻译模型接口、模型名与可选 API Key |
+| `LLM_DISABLE_THINKING` | `false` | 仅本地 llama.cpp / vLLM 跑 Qwen 思考模型时设为 `true`（云端 API 保持 `false`） |
 | `LISTEN_HOST` / `LISTEN_PORT` | `0.0.0.0` / `13315` | Worker 监听地址与端口 |

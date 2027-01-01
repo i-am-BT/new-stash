@@ -1,10 +1,10 @@
-# 6 组 58 项可视化系统设置与环境变量逐项字典
+# 7 组 73 项可视化系统设置与环境变量逐项字典
 
 📚 **文档导航**：[🏠 主 README 全景手册](../README.md) ｜ [🚨 防风控与安全全书](./precautions-and-security.md) ｜ **⚙️ 58 项配置与环境变量字典（本文）** ｜ [📖 全功能操作与 CLI 手册](./user-guide-and-cli.md) ｜ [🚀 多拓扑部署、反代与排障 FAQ](./deployment-and-troubleshooting.md)
 
 ---
 
-本文档与源码 `stash-115/stash115_config.py`、`stash-115/stash_115_service.py`、`docker-compose.yml` 及前端 `config/custom.js` 的 `SETTINGS_HELP_DOCS` **1:1 严格对齐**，完整收录三层配置中心原理、**6 大分组全部 58 项网页可视化系统设置**以及所有**宿主机编排与底层高级环境变量**。
+本文档与源码 `stash-115/stash115_config.py`、`stash-115/stash_115_service.py`、`docker-compose.yml` 及前端 `config/custom.js` 的 `SETTINGS_HELP_DOCS` **1:1 严格对齐**，完整收录三层配置中心原理、**6 大分组全部 73 项网页可视化系统设置**以及所有**宿主机编排与底层高级环境变量**。
 
 ## 目录
 
@@ -13,7 +13,7 @@
   - [1.2 `st_mtime_ns` 1 秒无感热重载与跨容器同步](#12-st_mtime_ns-1-秒无感热重载与跨容器同步)
   - [1.3 5 项敏感凭证掩码保护、`清空` 交互与 `STASH_115_MASTER_KEY` 加密](#13-5-项敏感凭证掩码保护清空-交互与-stash_115_master_key-加密)
   - [1.4 三大免保存连通性/路径自检按钮](#14-三大免保存连通性路径自检按钮)
-- [二、6 组 58 项可视化系统设置逐项完整字典](#二6-组-58-项可视化系统设置逐项完整字典)
+- [二、7 组 73 项可视化系统设置逐项完整字典](#二6-组-58-项可视化系统设置逐项完整字典)
   - [2.1 第 1 组：CloudDrive2 连接设置（`#01` ~ `#08`，共 8 项）](#21-第-1-组clouddrive2-连接设置01--08共-8-项)
   - [2.2 第 2 组：目录与三域路径映射（`#09` ~ `#17`，共 9 项）](#22-第-2-组目录与三域路径映射09--17共-9-项)
   - [2.3 第 3 组：Stash 联动与同源安全（`#18` ~ `#22`，共 5 项）](#23-第-3-组stash-联动与同源安全18--22共-5-项)
@@ -51,7 +51,7 @@ flowchart LR
 
 > [!IMPORTANT]
 > **为什么改了 `.env` 重启容器后网页里的配置没变？**
-> 因为 **Tier 1 (`settings.json`) 优先级高于 Tier 2 (`.env`)**！只要你在网页点击过一次「保存配置并热重载」，全部 58 项 UI 配置即由 `settings.json` 持久化接管。此后修改这 58 项业务参数，请直接在网页「系统设置」面板修改并点击保存即可实时生效。
+> 因为 **Tier 1 (`settings.json`) 优先级高于 Tier 2 (`.env`)**！只要你在网页点击过一次「保存配置并热重载」，全部 73 项 UI 配置即由 `settings.json` 持久化接管。此后修改这 58 项业务参数，请直接在网页「系统设置」面板修改并点击保存即可实时生效。
 
 ### 1.2 `st_mtime_ns` 1 秒无感热重载与跨容器同步
 
@@ -81,10 +81,10 @@ flowchart LR
 
 ---
 
-## 二、6 组 58 项可视化系统设置逐项完整字典
+## 二、7 组 73 项可视化系统设置逐项完整字典
 
 > [!TIP]
-> 在网页「**任务中心 -> 系统设置**」中，全部 58 项配置标题右侧均配有蓝色的 **`?`** 帮助按钮——点击即可在当前输入框正下方展开内嵌说明卡片（支持边看边填、一键复制示例值、按 `Esc` 仅收起说明卡片而不关闭设置弹窗）。
+> 在网页「**任务中心 -> 系统设置**」中，全部 73 项配置标题右侧均配有蓝色的 **`?`** 帮助按钮——点击即可在当前输入框正下方展开内嵌说明卡片（支持边看边填、一键复制示例值、按 `Esc` 仅收起说明卡片而不关闭设置弹窗）。
 
 ### 2.1 第 1 组：CloudDrive2 连接设置（`#01` ~ `#08`，共 8 项）
 
@@ -359,7 +359,30 @@ flowchart LR
 
 以下参数**不在网页 UI 渲染输入框**（仅通过宿主机 `.env` 或 `docker-compose.yml` 容器环境变量控制），修改后需执行 `docker compose up -d` 生效。全部参数均已逐行核对 `docker-compose.yml`、`.env.example`、`stash115_config.py`、`stash_115_service.py`、`library_index_build.py` 与 `m3u8_stream.py`。
 
-### 3.1 Docker Compose 端口、镜像与宿主机卷目录变量
+#### 2.7 第 7 组：AI 字幕与翻译（`ai_subtitle.*`，共 15 项）
+
+无需额外部署宿主机脚本或本地显卡，在网页端填入 OpenAI 兼容的 ASR + LLM 接口 URL 与 API Key 即可直接驱动详情页「立即翻译此片」；亦支持无缝切换为自建一体化 GPU Worker。
+
+| UI 字段名 | 配置键（`settings.json`） | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 启用容器内置 AI 字幕执行器 | `ai_subtitle.enabled` | `false` | 开启后由 `stash-115` 容器内置线程接管翻译队列；若使用外部宿主机独立调度器请保持关闭。 |
+| 翻译引擎接入模式 | `ai_subtitle.mode` | `api` | `api`（纯 API 零显卡直用）或 `worker`（对接独立 GPU Worker）。 |
+| ASR 接口 URL | `ai_subtitle.asr_url` | 空 | OpenAI `/v1/audio/transcriptions` 兼容地址（支持仅填 `/v1` 基础地址，如 Groq / OpenAI / 硅基流动 / 本地 Whisper）。 |
+| ASR API Key | `ai_subtitle.asr_api_key` | 空（加密） | Fernet 加密托管；本地免鉴权服务可留空。 |
+| ASR 模型名 | `ai_subtitle.asr_model` | `whisper-large-v3-turbo` | 支持点击「获取模型」从站点自动拉取下拉选择。 |
+| LLM 接口 URL | `ai_subtitle.llm_url` | 空 | OpenAI `/v1/chat/completions` 兼容地址（支持仅填 `/v1` 基础地址，如 DeepSeek / OpenAI / Ollama / OneAPI）。 |
+| LLM API Key | `ai_subtitle.llm_api_key` | 空（加密） | Fernet 加密托管；本地免鉴权服务可留空。 |
+| LLM 模型名 | `ai_subtitle.llm_model` | 空 | 支持点击「获取模型」自动拉取列表并输入过滤选择。 |
+| 附加关闭思考参数 | `ai_subtitle.llm_disable_thinking` | `false` | 仅本地 llama.cpp / vLLM 思考模型勾选；商业云 API 请保持关闭。 |
+| 自建一体化 Worker 地址 | `ai_subtitle.worker_url` | 空 | `mode=worker` 时必填（如 `http://192.168.1.50:13315`）。 |
+| 音频与 API 专用代理 | `ai_subtitle.audio_proxy` | 空 | 留空自动沿用 `network.proxy_url`（均空则直连）。 |
+| 每日自动翻译上限 | `ai_subtitle.daily_auto_limit` | `0` | `0` 表示仅响应手动「立即翻译此片」；填 `1~200` 开启自动翻译。 |
+| 自动时段开始 / 结束 | `ai_subtitle.auto_start_hour` / `auto_end_hour` | `22` / `8` | 24 小时制（0~23），支持跨夜时段。 |
+| 译完自动打标 ID | `ai_subtitle.subtitle_tag_id` | 空 | 可选：翻译完成后自动追加的 Stash 标签数字 ID。 |
+
+---
+
+## 3.1 Docker Compose 端口、镜像与宿主机卷目录变量
 
 | 环境变量名 | `.env.example` / Compose 默认值 | 作用范围与详细说明 |
 | :--- | :--- | :--- |

@@ -40,6 +40,7 @@ import m3u8_stream as m3u8_stream_mod
 import magnet_index as magnet_index_mod
 import missav_playback as missav_playback_mod
 import stash115_config
+import subtitle_runner
 import stash_library_marker
 import sukebei_magnet_resolver as sukebei_mod
 import u9a9_magnet_resolver as u9a9_mod
@@ -610,6 +611,21 @@ def test_paths():
             "external_dbs": ext_checks,
         },
     })
+
+
+@app.post("/api/settings/ai-subtitle-models")
+def fetch_ai_subtitle_models_route():
+    payload = request.get_json(silent=True) or {}
+    target = str(payload.get("target") or "llm").strip().lower() if isinstance(payload, dict) else "llm"
+    cfg = stash115_config.merge_unsaved_for_test(payload if isinstance(payload, dict) else None)
+    return jsonify(subtitle_runner.fetch_ai_subtitle_models(cfg, target))
+
+
+@app.post("/api/settings/test-ai-subtitle")
+def test_ai_subtitle():
+    payload = request.get_json(silent=True) or {}
+    cfg = stash115_config.merge_unsaved_for_test(payload if isinstance(payload, dict) else None)
+    return jsonify(subtitle_runner.test_ai_subtitle_connection(cfg))
 
 
 @app.post("/api/settings/test-network")
@@ -3997,6 +4013,75 @@ def recover_jobs():
         enqueue_job(row[0])
 
 
+def _builtin_resolve_playback(scene_id: str, category: str):
+    cfg = stash115_config.get_config()
+    api_key = str((cfg.get("stash") or {}).get("api_key") or "").strip()
+    headers = {"ApiKey": api_key} if api_key else {}
+    ep = "western-playback" if category == "western" else "missav-playback"
+    port = int(os.environ.get("STASH_115_BIND_PORT", "13313"))
+    r = requests.get(f"http://127.0.0.1:{port}/api/scenes/{scene_id}/{ep}", headers=headers, timeout=90)
+    if r.status_code != 200:
+        return None, "", {}
+    d = r.json()
+    pb = d.get("playback") or {}
+    if not d.get("ok"):
+        return None, "", {}
+    if category == "western":
+        hls = pb.get("hls_url") or ""
+        if not hls:
+            return None, "", {}
+        return hls, str(pb.get("source") or "western"), {
+            "Referer": pb.get("referer") or pb.get("embed_url") or "",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+        }
+    hls = pb.get("manifest_url") or ""
+    if not hls:
+        return None, "", {}
+    return hls, "missav", {
+        "Referer": "https://missav.live/",
+        "Origin": "https://missav.live",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+    }
+
+
+def _builtin_tag_scene(scene_id: str, tag_id: str):
+    cfg = stash115_config.get_config()
+    client = stash_client_mod.StashClient(
+        endpoint=cfg["stash"]["graphql_url"],
+        api_key=cfg["stash"].get("api_key") or "",
+    )
+    data = client.request("query($id: ID!) { findScene(id: $id) { tags { id } } }", {"id": str(scene_id)}, timeout=15)
+    existing = [str(t["id"]) for t in ((data.get("findScene") or {}).get("tags") or []) if t.get("id")]
+    if str(tag_id) not in existing:
+        existing.append(str(tag_id))
+        client.request("mutation($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }", {"input": {"id": str(scene_id), "tag_ids": existing}}, timeout=15)
+
+
+def _builtin_scene_title(scene_id: str) -> str:
+    try:
+        cfg = stash115_config.get_config()
+        client = stash_client_mod.StashClient(
+            endpoint=cfg["stash"]["graphql_url"],
+            api_key=cfg["stash"].get("api_key") or "",
+        )
+        data = client.request("query($id: ID!) { findScene(id: $id) { title code } }", {"id": str(scene_id)}, timeout=10)
+        sc = data.get("findScene") or {}
+        return str(sc.get("title") or sc.get("code") or scene_id)
+    except Exception:
+        return str(scene_id)
+
+
+def _run_builtin_ai_subtitle_worker():
+    subtitle_runner.start_builtin_subtitle_loop(
+        jobs_conn_fn=_subtitle_jobs_conn,
+        subtitle_dir_fn=_subtitle_dir,
+        resolve_playback_fn=_builtin_resolve_playback,
+        tag_scene_fn=_builtin_tag_scene,
+        scene_title_fn=_builtin_scene_title,
+        logger=app.logger,
+    )
+
+
 def bootstrap_runtime():
     global magnet_index_store
     db_init()
@@ -4012,6 +4097,11 @@ def bootstrap_runtime():
     threading.Thread(target=m3u8_worker, daemon=True, name="stash-m3u8-worker").start()
     threading.Thread(target=postprocess_worker, daemon=True, name="stash-115-postprocess-worker").start()
     threading.Thread(target=magnet_worker, daemon=True, name="stash-magnet-index-worker").start()
+    threading.Thread(
+        target=_run_builtin_ai_subtitle_worker,
+        daemon=True,
+        name="stash-ai-subtitle-worker",
+    ).start()
 
 
 bootstrap_runtime()

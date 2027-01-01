@@ -65,6 +65,7 @@
     { key: 'network', label: '网络与解析源', shortLabel: '网络解析', icon: 'globe', desc: '出站代理、FlareSolverr、三源在线播放与磁链解析预取' },
     { key: 'postprocess', label: '后处理与打标', shortLabel: '后处理打标', icon: 'sparkles', desc: '在库绿标自动防重与离线完成后的命令钩子 / Webhook 流水线' },
     { key: 'jhs', label: 'JHS 与常驻任务', shortLabel: 'JHS 与任务', icon: 'layers', desc: 'JHS 五态看板双向协同、4 大常驻守护进程与影子只读演练锁' },
+    { key: 'ai_subtitle', label: 'AI 字幕与翻译', shortLabel: 'AI 字幕', icon: 'subtitles', desc: '配置 ASR 语音识别与 LLM 翻译 API 或自建 GPU Worker' },
   ];
 
   let libraryBadgeTagName = '已在库中';
@@ -180,6 +181,7 @@
     globe: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M3.6 9h16.8', 'M3.6 15h16.8', 'M12 3a13.5 13.5 0 0 1 0 18', 'M12 3a13.5 13.5 0 0 0 0 18'],
     sparkles: ['M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z', 'M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z'],
     layers: ['M12 4L3.5 8.5 12 13l8.5-4.5L12 4Z', 'M3.5 12.5L12 17l8.5-4.5', 'M3.5 16.5L12 21l8.5-4.5'],
+    subtitles: ['M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z', 'M7.5 14h4', 'M13.5 14h3', 'M7.5 10.5h9'],
     search: ['M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z', 'M20 20l-3.8-3.8'],
     close: ['M6 6l12 12', 'M18 6L6 18'],
     refresh: ['M20 11a8 8 0 1 0 2.1 5.4', 'M20 4v7h-7'],
@@ -816,18 +818,18 @@
     #${taskCenterModalId} .s115-wb-theme-btn.active { background: var(--s115-accent-grad); color: var(--s115-accent-fg); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28); }
 
     #${taskCenterModalId} .s115-wb-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--s115-surface-solid); }
-    #${taskCenterModalId} .stash-task-center-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--s115-border); background: var(--s115-surface-raised); flex-wrap: wrap; }
-    #${taskCenterModalId} .s115-wb-head-titles { margin-right: auto; min-width: 140px; }
-    #${taskCenterModalId} .s115-wb-head-titles h3 { margin: 0; font-size: 16px; font-weight: 750; }
-    #${taskCenterModalId} .s115-wb-head-sub { color: var(--s115-muted); font-size: 11.5px; margin-top: 2px; }
-    #${taskCenterModalId} .s115-wb-search-box { position: relative; display: flex; align-items: center; width: min(300px, 100%); }
+    #${taskCenterModalId} .stash-task-center-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--s115-border); background: var(--s115-surface-raised); flex-wrap: nowrap; }
+    #${taskCenterModalId} .s115-wb-head-titles { flex: 1 1 0; min-width: 0; margin-right: auto; }
+    #${taskCenterModalId} .s115-wb-head-titles h3 { margin: 0; font-size: 16px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #${taskCenterModalId} .s115-wb-head-sub { color: var(--s115-muted); font-size: 11.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #${taskCenterModalId} .s115-wb-search-box { position: relative; display: flex; align-items: center; flex: 0 1 280px; width: min(280px, 100%); min-width: 160px; }
     #${taskCenterModalId} .s115-wb-search-icon { position: absolute; left: 10px; color: var(--s115-muted); pointer-events: none; }
     #${taskCenterModalId} .s115-wb-search-input { width: 100%; height: 32px; padding: 0 54px 0 31px; border: 1px solid var(--s115-border); border-radius: 999px; background: var(--s115-surface-input); color: var(--s115-text); font-size: 12.5px; }
     #${taskCenterModalId} .s115-wb-search-input:focus { border-color: var(--s115-accent-bright); outline: none; box-shadow: 0 0 0 3px var(--s115-accent-soft); }
     #${taskCenterModalId} .s115-wb-search-kbd { position: absolute; right: 10px; padding: 1px 6px; border: 1px solid var(--s115-border); border-radius: 5px; color: var(--s115-muted); font: 10.5px/1.3 var(--s115-font-mono); pointer-events: none; }
     #${taskCenterModalId} .s115-wb-search-clear { position: absolute; right: 7px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.1); color: var(--s115-text); font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
     #${taskCenterModalId} .s115-wb-search-clear[hidden], #${taskCenterModalId} .s115-wb-search-kbd[hidden] { display: none !important; }
-    #${taskCenterModalId} .s115-wb-head-btn { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.045); color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    #${taskCenterModalId} .s115-wb-head-btn { flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px; border: 1px solid var(--s115-border); border-radius: var(--s115-radius-ctrl); background: rgba(255, 255, 255, 0.045); color: var(--s115-text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer; }
     #${taskCenterModalId} .s115-wb-head-btn:hover { border-color: var(--s115-border-strong); color: #fff; }
     #${taskCenterModalId} .stash-task-center-body { flex: 1 1 auto; min-height: 0; padding: 16px 20px; overflow-y: auto; overscroll-behavior: contain; }
     #${taskCenterModalId} .stash-task-center-error { color: var(--s115-danger); font-size: 12.5px; margin-bottom: 8px; }
@@ -4374,7 +4376,7 @@
     monSection.appendChild(tasksNavBtn);
 
     const setSection = taskCenterElement('div', 's115-wb-nav-section');
-    setSection.appendChild(taskCenterElement('div', 's115-wb-nav-heading', '系统设置 · 6 组'));
+    setSection.appendChild(taskCenterElement('div', 's115-wb-nav-heading', '系统设置 · 7 组'));
     SETTINGS_GROUPS.forEach(grp => {
       const btn = taskCenterElement('button', 's115-wb-nav-item');
       btn.type = 'button';
@@ -4438,8 +4440,8 @@
     const searchInput = document.createElement('input');
     searchInput.type = 'search';
     searchInput.className = 's115-wb-search-input';
-    searchInput.placeholder = '搜索 58 项配置 (名称 / 键名 / 用途)…';
-    searchInput.setAttribute('aria-label', '跨分组搜索 58 项系统设置');
+    searchInput.placeholder = '搜索 73 项配置 (名称 / 键名 / 用途)…';
+    searchInput.setAttribute('aria-label', '跨分组搜索 73 项系统设置');
     const searchKbd = taskCenterElement('kbd', 's115-wb-search-kbd', '/');
     const searchClear = taskCenterElement('button', 's115-wb-search-clear', '×');
     searchClear.type = 'button';
@@ -5105,7 +5107,7 @@
       button.dataset.openWorkbench = '1';
       button.className = nativeButton ? nativeButton.className : 'minimal p-4 p-xl-2 d-flex d-xl-inline-block flex-column justify-content-between align-items-center btn btn-primary';
       button.setAttribute('role', 'button');
-      button.title = '打开 Stash-115 工作台（任务总览与 6 组系统设置）';
+      button.title = '打开 Stash-115 工作台（任务总览与 7 组系统设置）';
       const icon = createSvgIcon('tasks', 15, 'svg-inline--fa fa-icon nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0');
       const badge = taskCenterElement('span', 'stash-task-center-badge', '0');
       badge.hidden = true;
@@ -5677,6 +5679,67 @@
       defaultWay: '默认不勾选（关闭）。开启时系统设置顶部横幅会变为醒目的琥珀色警告条提示“当前处于【影子只读保护模式】”。',
       caution: '若点击「转存到 115」提示“影子只读模式下已拦截”，来此处取消勾选并保存即可立即恢复！若此复选框本身呈灰色不可点选，说明宿主机环境变量设置了强制锁 STASH_115_SHADOW_MODE=true，需将宿主机环境变量改为 false 重启容器后才可在网页端自由开关。',
       antiRisk: true,
+    },
+    // === 7. AI 字幕与翻译（15 项）===
+    'ai_subtitle.enabled': {
+      purpose: '开启后由 stash-115 容器内置线程直接接管详情页「立即翻译此片」及定时自动翻译任务，无需额外部署宿主机脚本或 GPU 环境。如已使用外部宿主机 GPU 流水线，保持关闭即可互不冲突。',
+      defaultWay: '默认关闭。填完下方接口并点「测试连通性」通过后再勾选保存即可 1 秒热生效。',
+    },
+    'ai_subtitle.mode': {
+      purpose: '选择翻译引擎接入方式：「纯 API 模式」填 OpenAI 兼容 ASR + LLM URL 与 Key 即可零显卡直用；「自建一体化 Worker 模式」适合独立 GPU 服务器部署 subtitle-pipeline/worker/server.py。',
+      defaultWay: '绝大多数无显卡或希望开箱即用的用户直接选「纯 API 模式」。',
+    },
+    'ai_subtitle.asr_url': {
+      purpose: 'OpenAI 兼容语音转文字接口地址（支持基础 /v1 地址或完整 /v1/audio/transcriptions），把抽出的电影音轨识别为带时间轴的英/日原文。音频超 22MB 自动按 18 分钟分段无缝拼接。',
+      defaultWay: 'Groq 免费高速：https://api.groq.com/openai/v1 ；OpenAI：https://api.openai.com/v1 ；或本地 Speaches/Faster-Whisper-Server。',
+    },
+    'ai_subtitle.asr_api_key': {
+      purpose: '语音转文字服务（ASR）的 API Key，自动使用 Fernet 加密保存至 settings.json。',
+      defaultWay: '填对应平台 Key；本地免鉴权 Whisper 服务可留空。',
+    },
+    'ai_subtitle.asr_model': {
+      purpose: '调用 ASR 接口时传递的 model 参数名称，可点击右侧「获取模型」自动拉取站点模型列表选择。',
+      defaultWay: 'Groq 填 whisper-large-v3-turbo；OpenAI 填 whisper-1；硅基流动填 FunAudioLLM/SenseVoiceSmall。',
+    },
+    'ai_subtitle.llm_url': {
+      purpose: 'OpenAI 兼容对话补全接口地址（支持基础 /v1 地址或完整 /v1/chat/completions），将外语字幕逐批翻译为自然简体中文。',
+      defaultWay: 'DeepSeek：https://api.deepseek.com/v1 ；OpenAI：https://api.openai.com/v1 ；本地 Ollama：http://host.docker.internal:11434/v1 。',
+    },
+    'ai_subtitle.llm_api_key': {
+      purpose: '翻译大模型（LLM）的 API Key，自动使用 Fernet 加密保存。',
+      defaultWay: '填 DeepSeek / OpenAI / OneAPI / 硅基流动 Key；本地 Ollama 免鉴权可留空。',
+    },
+    'ai_subtitle.llm_model': {
+      purpose: '调用 LLM 接口时使用的模型名，可点击右侧「获取模型」自动拉取站点模型列表选择。',
+      defaultWay: '如 deepseek-chat、gpt-4o-mini、qwen2.5:14b、Qwen/Qwen2.5-32B-Instruct 等。',
+    },
+    'ai_subtitle.llm_disable_thinking': {
+      purpose: '开启后附带 chat_template_kwargs: { enable_thinking: false }，用于关闭本地 llama.cpp / vLLM 上 Qwen3/4 思考模型的推理链。',
+      defaultWay: '默认关闭！接入 OpenAI / DeepSeek / 商业云 API 时请保持关闭，防止对方报 400 未知参数。',
+    },
+    'ai_subtitle.worker_url': {
+      purpose: '自建一体化 GPU Worker（subtitle-pipeline/worker/server.py）根地址。',
+      defaultWay: '如 http://192.168.1.50:13315（不带尾部斜杠）。',
+    },
+    'ai_subtitle.audio_proxy': {
+      purpose: '仅用于抽取在线音频与调用海外 ASR/LLM API 的专用 HTTP/HTTPS 代理。',
+      defaultWay: '留空自动沿用「网络与解析源」中的全局出站代理（两者皆空则直连）。',
+    },
+    'ai_subtitle.daily_auto_limit': {
+      purpose: '内置执行器每天在自动时段内最多自动翻译的影片数（详情页手动点「立即翻译此片」不受限）。',
+      defaultWay: '默认 0（仅响应手动点击）；填正整数（如 10~30）即可自动跑队列。',
+    },
+    'ai_subtitle.auto_start_hour': {
+      purpose: '每日自动翻译窗口开始小时（0~23，支持跨夜如 22 到 8）。',
+      defaultWay: '默认 22（晚上 22:00 开始）。',
+    },
+    'ai_subtitle.auto_end_hour': {
+      purpose: '每日自动翻译窗口结束小时（0~23）。',
+      defaultWay: '默认 8（次日早 08:00 停止）。',
+    },
+    'ai_subtitle.subtitle_tag_id': {
+      purpose: '可选：译完生成 .zh.vtt 后，自动给影片追加的 Stash 标签数字 ID。',
+      defaultWay: '打开 Stash 对应标签页，地址栏 /tags/数字 即为 ID；留空不自动打标。',
     },
   };
 
@@ -6253,6 +6316,23 @@
           japanese_crawl_enabled: chk('workers.japanese_crawl_enabled'),
           performer_enrich_enabled: chk('workers.performer_enrich_enabled'),
         },
+        ai_subtitle: {
+          enabled: chk('ai_subtitle.enabled'),
+          mode: val('ai_subtitle.mode') || 'api',
+          asr_url: val('ai_subtitle.asr_url'),
+          asr_api_key: secretVal('ai_subtitle.asr_api_key'),
+          asr_model: val('ai_subtitle.asr_model') || 'whisper-large-v3-turbo',
+          llm_url: val('ai_subtitle.llm_url'),
+          llm_api_key: secretVal('ai_subtitle.llm_api_key'),
+          llm_model: val('ai_subtitle.llm_model'),
+          llm_disable_thinking: chk('ai_subtitle.llm_disable_thinking'),
+          worker_url: val('ai_subtitle.worker_url'),
+          audio_proxy: val('ai_subtitle.audio_proxy'),
+          daily_auto_limit: num('ai_subtitle.daily_auto_limit', 0),
+          auto_start_hour: num('ai_subtitle.auto_start_hour', 22),
+          auto_end_hour: num('ai_subtitle.auto_end_hour', 8),
+          subtitle_tag_id: val('ai_subtitle.subtitle_tag_id'),
+        },
       },
     };
   }
@@ -6336,6 +6416,7 @@
     const enableMissav = chk('network.enable_missav');
     const prefetchEnabled = chk('sources.prefetch_enabled');
     const jhsEnabled = chk('jhs.enabled');
+    const aiSubMode = val('ai_subtitle.mode') || 'api';
 
     // Compute natural progressive-disclosure collapsed state for each of the 58 fields
     const collapsedByRule = new Set();
@@ -6384,6 +6465,15 @@
         .forEach(k => collapsedByRule.add(k));
     } else if (postDriver === 'command_hook') {
       collapsedByRule.add('postprocess.webhook_url');
+    }
+
+    // Rule 7: AI Subtitle mode toggle (API fields vs all-in-one Worker URL)
+    if (aiSubMode === 'worker') {
+      ['ai_subtitle.asr_url', 'ai_subtitle.asr_api_key', 'ai_subtitle.asr_model',
+       'ai_subtitle.llm_url', 'ai_subtitle.llm_api_key', 'ai_subtitle.llm_model',
+       'ai_subtitle.llm_disable_thinking'].forEach(k => collapsedByRule.add(k));
+    } else {
+      collapsedByRule.add('ai_subtitle.worker_url');
     }
 
     // Rule 6: JHS enabled & secondary failover/SNI drawer
@@ -6572,6 +6662,7 @@
     const lm = s.library_marker || {};
     const jhs = s.jhs || {};
     const wk = s.workers || {};
+    const aiSub = s.ai_subtitle || {};
 
     const wrap = taskCenterElement('div', 'stash-settings-wrap');
 
@@ -6930,6 +7021,190 @@
     g6.appendChild(g6Grid);
     wrap.appendChild(g6);
 
+    // === Group 7: AI 字幕与翻译 (15 items) ===
+    const g7 = makeGroupSection('ai_subtitle');
+    const g7Grid = taskCenterElement('div', 'stash-settings-grid');
+    g7Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '内置翻译执行器开关与接入模式'));
+    g7Grid.appendChild(buildCheckField('ai_subtitle', '启用容器内置 AI 字幕执行器', 'ai_subtitle.enabled', aiSub.enabled, '开启后直接由 stash-115 接管详情页「立即翻译此片」；如已使用外部宿主机 GPU 流水线请保持关闭', true));
+    g7Grid.appendChild(buildSelectField('ai_subtitle', '翻译引擎接入模式', 'ai_subtitle.mode', aiSub.mode || 'api', [
+      ['api', '纯 API 模式（填入 ASR + LLM URL 与 Key 即可零显卡直用）'],
+      ['worker', '自建一体化 Worker 模式（对接独立 GPU Whisper+LLM 服务）'],
+    ]));
+
+    const buildModelPickerField = (label, name, value, hint, target, placeholder) => {
+      const box = buildTextField('ai_subtitle', label, name, value, hint, { placeholder });
+      const inp = box.querySelector(`input[name="${name}"]`);
+      if (!inp) return box;
+
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;';
+
+      const comboWrap = document.createElement('div');
+      comboWrap.style.cssText = 'position:relative;flex:1 1 auto;min-width:0;display:flex;align-items:center;';
+
+      inp.style.width = '100%';
+      inp.style.minWidth = '0';
+      inp.setAttribute('autocomplete', 'off');
+      inp.parentNode.insertBefore(row, inp);
+      comboWrap.appendChild(inp);
+
+      const dropBtn = document.createElement('button');
+      dropBtn.type = 'button';
+      dropBtn.title = '展开已获取的模型列表';
+      dropBtn.textContent = '▾';
+      dropBtn.hidden = true;
+      dropBtn.style.cssText = 'position:absolute;right:6px;top:50%;transform:translateY(-50%);width:24px;height:24px;border:0;border-radius:6px;background:transparent;color:var(--s115-muted,#94a3b8);font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;';
+      comboWrap.appendChild(dropBtn);
+
+      const menu = document.createElement('div');
+      menu.hidden = true;
+      menu.style.cssText = 'position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:80;max-height:220px;overflow-y:auto;border:1px solid var(--s115-border-strong,rgba(148,163,184,0.35));border-radius:10px;background:var(--s115-surface-solid,#0f172a);box-shadow:0 12px 32px rgba(0,0,0,0.52);padding:4px;';
+      comboWrap.appendChild(menu);
+
+      let cachedModels = [];
+      const closeMenu = () => { menu.hidden = true; };
+      const renderMenu = (filterText = '') => {
+        if (!cachedModels.length) { menu.hidden = true; return; }
+        const q = String(filterText || '').trim().toLowerCase();
+        const list = q ? cachedModels.filter(m => m.toLowerCase().includes(q)) : cachedModels;
+        menu.replaceChildren();
+        if (!list.length) {
+          const empty = document.createElement('div');
+          empty.textContent = '无匹配模型（可继续手填）';
+          empty.style.cssText = 'padding:7px 10px;font-size:12px;color:var(--s115-muted,#94a3b8);';
+          menu.appendChild(empty);
+        } else {
+          const cur = inp.value.trim();
+          list.forEach(m => {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.textContent = m;
+            const active = cur === m;
+            item.style.cssText = `display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:7px;background:${active ? 'var(--s115-accent-soft,rgba(20,184,166,0.22))' : 'transparent'};color:${active ? '#fff' : 'var(--s115-text,#e2e8f0)'};font-size:12.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
+            item.addEventListener('mouseenter', () => { if (inp.value.trim() !== m) item.style.background = 'rgba(255,255,255,0.08)'; });
+            item.addEventListener('mouseleave', () => { if (inp.value.trim() !== m) item.style.background = 'transparent'; });
+            item.addEventListener('mousedown', ev => {
+              ev.preventDefault();
+              inp.value = m;
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+              closeMenu();
+            });
+            menu.appendChild(item);
+          });
+        }
+        menu.hidden = false;
+      };
+
+      dropBtn.addEventListener('mousedown', ev => {
+        ev.preventDefault();
+        if (menu.hidden) { renderMenu(''); inp.focus(); } else { closeMenu(); }
+      });
+      inp.addEventListener('focus', () => { if (cachedModels.length) renderMenu(''); });
+      inp.addEventListener('input', () => { if (cachedModels.length && !menu.hidden) renderMenu(inp.value); });
+      inp.addEventListener('blur', () => { window.setTimeout(closeMenu, 140); });
+
+      const fetchBtn = taskCenterElement('button', 'stash-settings-btn', '获取模型');
+      fetchBtn.type = 'button';
+      fetchBtn.style.cssText = 'flex:0 0 auto;white-space:nowrap;padding:7px 12px;';
+      row.append(comboWrap, fetchBtn);
+
+      const statusEl = taskCenterElement('div', 'stash-settings-test-out');
+      statusEl.hidden = true;
+      statusEl.style.marginTop = '6px';
+
+      fetchBtn.addEventListener('click', async () => {
+        fetchBtn.disabled = true;
+        const origTxt = fetchBtn.textContent;
+        fetchBtn.textContent = '获取中…';
+        statusEl.hidden = true;
+        try {
+          const payload = collectSettingsPayloadFromForm(panel);
+          payload.target = target;
+          const res = await fetchJson('/api/settings/ai-subtitle-models', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) throw new Error(res.error || '获取模型列表失败');
+          cachedModels = Array.isArray(res.models) ? res.models : [];
+          dropBtn.hidden = cachedModels.length === 0;
+          inp.style.paddingRight = cachedModels.length ? '30px' : '';
+          if (cachedModels.length) {
+            renderMenu('');
+            inp.focus();
+          }
+        } catch (err) {
+          cachedModels = [];
+          dropBtn.hidden = true;
+          inp.style.paddingRight = '';
+          closeMenu();
+          statusEl.hidden = false;
+          statusEl.className = 'stash-settings-test-out is-err';
+          statusEl.textContent = err.message || '获取模型失败';
+        } finally {
+          fetchBtn.disabled = false;
+          fetchBtn.textContent = origTxt;
+        }
+      });
+
+      const hintEl = box.querySelector('.stash-settings-hint');
+      if (hintEl) box.insertBefore(statusEl, hintEl);
+      else box.appendChild(statusEl);
+      return box;
+    };
+
+    g7Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '语音识别接口 (ASR · OpenAI /v1/audio/transcriptions 兼容)'));
+    g7Grid.appendChild(buildTextField('ai_subtitle', 'ASR 接口 URL', 'ai_subtitle.asr_url', aiSub.asr_url, '支持填基础地址（如 https://api.groq.com/openai/v1）或完整 /audio/transcriptions 地址', { full: true }));
+    g7Grid.appendChild(buildSecretField('ai_subtitle', 'ASR API Key', 'ai_subtitle.asr_api_key', aiSub.asr_api_key, 'Fernet 加密保存；本地免鉴权服务可留空'));
+    g7Grid.appendChild(buildModelPickerField('ASR 模型名', 'ai_subtitle.asr_model', aiSub.asr_model || 'whisper-large-v3-turbo', '支持只填站点根地址 /v1；Groq 填 whisper-large-v3-turbo，OpenAI 填 whisper-1', 'asr', 'whisper-large-v3-turbo'));
+
+    g7Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '字幕翻译接口 (LLM · OpenAI /v1/chat/completions 兼容)'));
+    g7Grid.appendChild(buildTextField('ai_subtitle', 'LLM 接口 URL', 'ai_subtitle.llm_url', aiSub.llm_url, '支持填基础地址（如 https://api.deepseek.com/v1）或完整 /chat/completions 地址', { full: true }));
+    g7Grid.appendChild(buildSecretField('ai_subtitle', 'LLM API Key', 'ai_subtitle.llm_api_key', aiSub.llm_api_key, 'Fernet 加密保存；本地 Ollama 免鉴权可留空'));
+    g7Grid.appendChild(buildModelPickerField('LLM 模型名', 'ai_subtitle.llm_model', aiSub.llm_model, '支持只填站点根地址 /v1；点击「获取模型」自动拉取列表选择', 'llm', '如 deepseek-chat / gpt-4o-mini'));
+    g7Grid.appendChild(buildCheckField('ai_subtitle', '附加关闭思考参数 (enable_thinking=false)', 'ai_subtitle.llm_disable_thinking', aiSub.llm_disable_thinking, '仅本地 llama.cpp / vLLM 跑 Qwen 思考模型时勾选；云端商业 API 请保持关闭', true));
+
+    g7Grid.appendChild(buildTextField('ai_subtitle', '自建一体化 Worker 地址', 'ai_subtitle.worker_url', aiSub.worker_url, '如 http://192.168.1.50:13315（需运行 subtitle-pipeline/worker/server.py）', { full: true }));
+
+    const aiTestRow = taskCenterElement('div', 'stash-settings-field full');
+    const aiTestBtnWrap = taskCenterElement('div', 'stash-settings-actions-row');
+    const btnTestAi = taskCenterElement('button', 'stash-settings-btn', '🧪 测试 AI 字幕接口连通性');
+    btnTestAi.type = 'button';
+    const outTestAi = taskCenterElement('div', 'stash-settings-test-out');
+    outTestAi.hidden = true;
+    btnTestAi.addEventListener('click', async () => {
+      btnTestAi.disabled = true;
+      outTestAi.hidden = false;
+      outTestAi.className = 'stash-settings-test-out';
+      outTestAi.textContent = '正在检测已填接口的连通性与模型鉴权…';
+      try {
+        const res = await fetchJson('/api/settings/test-ai-subtitle', {
+          method: 'POST',
+          body: JSON.stringify(collectSettingsPayloadFromForm(panel)),
+        });
+        outTestAi.className = `stash-settings-test-out ${res.ok ? 'is-ok' : 'is-err'}`;
+        outTestAi.textContent = res.summary || res.error || (res.ok ? '全部接口连通正常' : '接口检测失败');
+      } catch (err) {
+        outTestAi.className = 'stash-settings-test-out is-err';
+        outTestAi.textContent = `测试失败：${err.message}`;
+      } finally {
+        btnTestAi.disabled = false;
+      }
+    });
+    aiTestBtnWrap.appendChild(btnTestAi);
+    aiTestRow.append(aiTestBtnWrap, outTestAi);
+    g7Grid.appendChild(aiTestRow);
+
+    g7Grid.appendChild(taskCenterElement('div', 's115-subcard-title', '抽流代理与排期选项（可选）'));
+    g7Grid.appendChild(buildTextField('ai_subtitle', '音频与 API 专用代理（可选）', 'ai_subtitle.audio_proxy', aiSub.audio_proxy, '留空自动沿用全局出站代理；如 http://host.docker.internal:7890', { full: true }));
+    g7Grid.appendChild(buildTextField('ai_subtitle', '每日自动翻译上限', 'ai_subtitle.daily_auto_limit', aiSub.daily_auto_limit ?? 0, '0 = 仅手动点「立即翻译此片」触发；填正整数则开启自动跑', { type: 'number', min: 0, max: 200 }));
+    g7Grid.appendChild(buildTextField('ai_subtitle', '译完自动打标 ID（可选）', 'ai_subtitle.subtitle_tag_id', aiSub.subtitle_tag_id, '如「中文字幕」标签的数字 ID，留空则不自动打标'));
+    g7Grid.appendChild(buildTextField('ai_subtitle', '自动时段开始（小时）', 'ai_subtitle.auto_start_hour', aiSub.auto_start_hour ?? 22, '0~23，默认 22 点', { type: 'number', min: 0, max: 23 }));
+    g7Grid.appendChild(buildTextField('ai_subtitle', '自动时段结束（小时）', 'ai_subtitle.auto_end_hour', aiSub.auto_end_hour ?? 8, '0~23，默认次日 8 点', { type: 'number', min: 0, max: 23 }));
+
+    g7.appendChild(g7Grid);
+    wrap.appendChild(g7);
+
     panel.appendChild(wrap);
     updateDerivedPreview();
 
@@ -6950,6 +7225,7 @@
           'sources.prefetch_enabled', 'library_marker.enabled',
           'postprocess.enabled', 'postprocess.driver',
           'jhs.enabled', 'jhs.fallback_url', 'jhs.tls_hostname',
+          'ai_subtitle.mode',
         ].includes(name)) {
           if (event.type === 'change') closeActiveSettingsHelp();
           syncSettingsVisibility(panel);

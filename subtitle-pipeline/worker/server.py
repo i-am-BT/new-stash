@@ -27,6 +27,7 @@ WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
 LLM_URL = os.environ.get("LLM_URL", "http://127.0.0.1:11434/v1/chat/completions")
 LLM_MODEL = os.environ.get("LLM_MODEL", "local-model")
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
+LLM_DISABLE_THINKING = os.environ.get("LLM_DISABLE_THINKING", "false").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULER_STATUS_URL = os.environ.get("SCHEDULER_STATUS_URL", "").strip()
 REQUIRED_TEXT_MODEL = os.environ.get("REQUIRED_TEXT_MODEL", "").strip()
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "0.0.0.0")
@@ -136,8 +137,9 @@ def call_llm(lang: str, batch_items, prev_context, title: str):
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.3,
         "max_tokens": 2048,
-        "chat_template_kwargs": {"enable_thinking": False},
     }
+    if LLM_DISABLE_THINKING:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if LLM_API_KEY:

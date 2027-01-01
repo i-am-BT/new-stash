@@ -42,6 +42,8 @@ SECRET_FIELDS: tuple[tuple[str, str], ...] = (
     ("stash", "api_key"),
     ("jhs", "password"),
     ("sources", "firecrawl_api_key"),
+    ("ai_subtitle", "asr_api_key"),
+    ("ai_subtitle", "llm_api_key"),
 )
 POSTPROCESS_CMD_KEYS: tuple[str, ...] = (
     "cleanup_cmd",
@@ -310,6 +312,23 @@ def standard_defaults() -> dict[str, Any]:
             "library_marker_enabled": False,
             "japanese_crawl_enabled": False,
             "performer_enrich_enabled": False,
+        },
+        "ai_subtitle": {
+            "enabled": _env_bool("AI_SUBTITLE_ENABLED", False),
+            "mode": os.environ.get("AI_SUBTITLE_MODE", "api").strip().lower() or "api",
+            "asr_url": os.environ.get("AI_SUBTITLE_ASR_URL", "").strip(),
+            "asr_api_key": os.environ.get("AI_SUBTITLE_ASR_API_KEY", "").strip(),
+            "asr_model": os.environ.get("AI_SUBTITLE_ASR_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo",
+            "llm_url": os.environ.get("AI_SUBTITLE_LLM_URL", "").strip(),
+            "llm_api_key": os.environ.get("AI_SUBTITLE_LLM_API_KEY", "").strip(),
+            "llm_model": os.environ.get("AI_SUBTITLE_LLM_MODEL", "").strip(),
+            "llm_disable_thinking": _env_bool("AI_SUBTITLE_LLM_DISABLE_THINKING", False),
+            "worker_url": os.environ.get("AI_SUBTITLE_WORKER_URL", "").strip(),
+            "audio_proxy": os.environ.get("AI_SUBTITLE_AUDIO_PROXY", "").strip(),
+            "daily_auto_limit": _env_int("AI_SUBTITLE_DAILY_AUTO_LIMIT", 0, minimum=0),
+            "auto_start_hour": _env_int("AI_SUBTITLE_AUTO_START_HOUR", 22, minimum=0),
+            "auto_end_hour": _env_int("AI_SUBTITLE_AUTO_END_HOUR", 8, minimum=0),
+            "subtitle_tag_id": os.environ.get("AI_SUBTITLE_TAG_ID", "").strip(),
         },
     }
 
@@ -661,6 +680,32 @@ def _normalize_config(cfg: dict[str, Any]) -> dict[str, Any]:
         "performer_enrich_enabled",
     ):
         cfg["workers"][wk] = bool(cfg["workers"].get(wk, False))
+
+    ai = cfg.setdefault("ai_subtitle", {})
+    ai["enabled"] = bool(ai.get("enabled", False))
+    ai_mode = str(ai.get("mode") or "api").strip().lower()
+    ai["mode"] = ai_mode if ai_mode in {"api", "worker"} else "api"
+    ai["asr_url"] = sanitize_http_url(ai.get("asr_url") or "")
+    ai["asr_model"] = str(ai.get("asr_model") or "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
+    ai["llm_url"] = sanitize_http_url(ai.get("llm_url") or "")
+    ai["llm_model"] = str(ai.get("llm_model") or "").strip()
+    ai["llm_disable_thinking"] = bool(ai.get("llm_disable_thinking", False))
+    ai["worker_url"] = sanitize_http_url(ai.get("worker_url") or "").rstrip("/")
+    ai["audio_proxy"] = str(ai.get("audio_proxy") or "").strip()
+    try:
+        ai["daily_auto_limit"] = max(0, min(200, int(ai.get("daily_auto_limit") or 0)))
+    except (TypeError, ValueError):
+        ai["daily_auto_limit"] = 0
+    try:
+        ai["auto_start_hour"] = max(0, min(23, int(ai.get("auto_start_hour") if ai.get("auto_start_hour") is not None else 22)))
+    except (TypeError, ValueError):
+        ai["auto_start_hour"] = 22
+    try:
+        ai["auto_end_hour"] = max(0, min(23, int(ai.get("auto_end_hour") if ai.get("auto_end_hour") is not None else 8)))
+    except (TypeError, ValueError):
+        ai["auto_end_hour"] = 8
+    tag_raw = str(ai.get("subtitle_tag_id") or "").strip()
+    ai["subtitle_tag_id"] = tag_raw if tag_raw.isdigit() else ""
 
     return cfg
 
